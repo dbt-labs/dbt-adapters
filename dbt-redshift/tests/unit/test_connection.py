@@ -167,6 +167,21 @@ class TestConnection(TestCase):
             assert str(e.value) == "Database Error\n  retryable interface error<3>"
             assert connect_mock.call_count == 3
 
+    def test_retry_relation_could_not_open_relation_with_oid(self):
+        with mock.patch.object(self.adapter.connections, "add_query") as add_query_mock:
+            add_query_mock.side_effect = [
+                redshift_connector.ProgrammingError("could not open relation with OID"),
+                redshift_connector.ProgrammingError("could not open relation with OID"),
+                redshift_connector.ProgrammingError("could not open relation with OID"),
+            ]
+            self.adapter.connections.get_thread_connection = MagicMock()
+            self.adapter.connections.close = MagicMock()
+            self.adapter.connections.open = MagicMock()
+            with pytest.raises(Exception) as e:
+                self.adapter.connections.execute("select 1", auto_begin=True)
+            assert "could not open relation with OID" in str(e.value)
+            assert add_query_mock.call_count == 2
+
     def test_tcp_keepalive_parameters(self):
         test_cases = [
             # Test default behavior (tcp_keepalive=True by default)
@@ -318,6 +333,7 @@ class TestConnection(TestCase):
         assert default_credentials.tcp_keepalive_idle is None
         assert default_credentials.tcp_keepalive_interval is None
         assert default_credentials.tcp_keepalive_count is None
+<<<<<<< HEAD
 
 
 class TestQueryGroup(TestCase):
@@ -701,3 +717,5 @@ class TestExecuteRetryTransientErrors(TestCase):
             "could not complete because of conflict with concurrent transaction",
             always_fail=True,
         )
+=======
+>>>>>>> d65209754 (110.5.0 bump (#8))

@@ -1,1 +1,1 @@
-version = "1.11.0rc5"
+version = "111.0.0"
