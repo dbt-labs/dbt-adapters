@@ -60,6 +60,9 @@ _original_invoke = jinja2.runtime.Macro._invoke
 
 
 def _invoke_with_return(self, arguments, autoescape):
+    # dbt's return() raises out of the macro it is called in, and dbt's MacroGenerator turns that
+    # into the macro's value; plain Jinja has no such hook, so this patches Jinja's private
+    # Macro._invoke (an internal, checked against Jinja 3.1).
     try:
         return _original_invoke(self, arguments, autoescape)
     except _DbtReturn as dbt_return:
@@ -114,6 +117,8 @@ class _Renderer:
         adapter.build_catalog_relation.return_value = mock.Mock(catalog_type=catalog_type)
         adapter.get_columns_in_relation.return_value = columns
         adapter.drop_relation.side_effect = self.dropped.append
+        # a stand-in for adapter.dispatch; the real dispatch('changes', 'dbt') only runs in the
+        # functional tests
         adapter.dispatch.side_effect = lambda name, namespace=None: (
             self.macros.get(f"snowflake__{name}") or self.macros[f"default__{name}"]
         )
