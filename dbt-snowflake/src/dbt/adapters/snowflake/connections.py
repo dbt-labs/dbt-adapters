@@ -347,6 +347,27 @@ class SnowflakeCredentials(Credentials):
             "ocsp_root_certs_dict_lock_timeout": 10,
         }
 
+    def account_args(self) -> Dict[str, Any]:
+        """Connector arguments for the account to log in to.
+
+        Connector 4.x logs in with only the account name: the part of `account` before the
+        first dot, without the `-<id>` of a `global` account. Connector 5.x logs in with the
+        whole dotted value, which Snowflake can reject with HTTP 404 ("250001 ... Failed to
+        login"), for example for org-account names and for locators whose underscores
+        `__post_init__` turned into hyphens. On 5.x, pass the name as 4.x does, plus the host
+        5.x would have built from the full value, unless the profile sets `host`.
+        """
+        if _connector_major_version() < 5 or "." not in self.account:
+            return {"account": self.account}
+        labels = self.account.split(".")
+        name = labels[0]
+        if labels[1] == "global":
+            name = name.rsplit("-", 1)[0]
+        args: Dict[str, Any] = {"account": name}
+        if not self.host:
+            args["host"] = f"{self.account}.snowflakecomputing.com"
+        return args
+
     def auth_args(self):
         # Pull all of the optional authentication args for the connector,
         # let connector handle the actual arg validation
@@ -589,7 +610,6 @@ class SnowflakeConnectionManager(SQLConnectionManager):
             handle = None
             if rec_mode != RecorderMode.REPLAY:
                 handle = snowflake.connector.connect(
-                    account=creds.account,
                     database=creds.database,
                     schema=creds.schema,
                     warehouse=creds.warehouse,
@@ -599,6 +619,7 @@ class SnowflakeConnectionManager(SQLConnectionManager):
                     application="dbt",
                     platform_detection_timeout_seconds=creds.platform_detection_timeout_seconds,
                     session_parameters=session_parameters,
+                    **creds.account_args(),
                     **creds.revocation_check_args(),
                     **creds.logout_args(),
                     **creds.auth_args(),

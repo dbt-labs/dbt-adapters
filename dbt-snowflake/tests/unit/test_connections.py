@@ -389,6 +389,72 @@ class TestSnowflakeCredentialsLogoutArgs:
             assert creds.logout_args() == expected_args
 
 
+class TestSnowflakeCredentialsAccountArgs:
+    """account_args() passes connector 5.x the account name that 4.x logs in with"""
+
+    @pytest.mark.parametrize(
+        "connector_major_version,profile_settings,expected_args",
+        [
+            # connector 4.x trims a dotted account itself
+            (4, {"account": "abc_def.us-east-1"}, {"account": "abc-def.us-east-1"}),
+            (5, {"account": "myorg-abc_def"}, {"account": "myorg-abc-def"}),
+            (
+                5,
+                {"account": "abc_def.us-east-1"},
+                {"account": "abc-def", "host": "abc-def.us-east-1.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "xy12345.us-east-2.aws"},
+                {"account": "xy12345", "host": "xy12345.us-east-2.aws.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "myorg-abc_def.privatelink"},
+                {
+                    "account": "myorg-abc-def",
+                    "host": "myorg-abc-def.privatelink.snowflakecomputing.com",
+                },
+            ),
+            (
+                5,
+                {"account": "abc_def-1a2b3c.global"},
+                {"account": "abc-def", "host": "abc-def-1a2b3c.global.snowflakecomputing.com"},
+            ),
+            # a host set in the profile is passed by `auth_args()`; only the name is trimmed
+            (
+                5,
+                {
+                    "account": "abc_def.us-east-1",
+                    "host": "abc_def.us-east-1.snowflakecomputing.com",
+                },
+                {"account": "abc-def"},
+            ),
+        ],
+        ids=[
+            "4_dotted",
+            "5_undotted",
+            "5_region",
+            "5_region_and_cloud",
+            "5_privatelink",
+            "5_global",
+            "5_profile_host",
+        ],
+    )
+    def test_account_args(self, connector_major_version, profile_settings, expected_args):
+        creds = connections.SnowflakeCredentials(
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+            **profile_settings,
+        )
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            assert creds.account_args() == expected_args
+
+
 class TestSnowflakeCredentialsPATAuth:
     """Test suite for Programmatic Access Token (PAT) authentication"""
 
