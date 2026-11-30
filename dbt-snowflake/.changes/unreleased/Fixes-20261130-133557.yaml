@@ -3,4 +3,4 @@ body: Fix `250001 (08001) Failed to login ... 404 Not Found` on snowflake-connec
 time: 2026-11-30T13:35:57.753953+05:30
 custom:
     Author: tauhid621
-    Issue: ""
+    Issue: "2369"
