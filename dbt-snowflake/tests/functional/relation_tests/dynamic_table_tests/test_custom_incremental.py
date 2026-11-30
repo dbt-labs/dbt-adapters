@@ -29,7 +29,12 @@ sources:
     schema: "{{ target.schema }}"
     tables:
       - name: orders
+      - name: events
+      - name: untracked
 """
+
+
+IS_DELETED = "o.METADATA$ACTION = 'DELETE' and not o.METADATA$ISUPDATE as is_deleted"
 
 
 def _ci_model(
@@ -39,8 +44,10 @@ def _ci_model(
     mode="default",
     extra_config="",
     extra_columns="",
+    columns=None,
 ):
     delete_config = f"delete_condition={delete_condition}," if delete_condition else ""
+    select_list = ",\n    ".join(columns or ["o.order_id", "o.amount", IS_DELETED])
     return f"""
 {{{{ config(
     materialized='dynamic_table',
@@ -53,9 +60,7 @@ def _ci_model(
     {extra_config}
 ) }}}}
 select
-    o.order_id,
-    o.amount,
-    o.METADATA$ACTION = 'DELETE' and not o.METADATA$ISUPDATE as is_deleted{extra_columns}
+    {select_list}{extra_columns}
 from {{{{ changes(source('raw', 'orders'), '{mode}') }}}} as o
 -- an UPDATE is a DELETE + INSERT pair in CHANGES; keep one row per key
 where not (o.METADATA$ACTION = 'DELETE' and o.METADATA$ISUPDATE)
@@ -90,6 +95,13 @@ def _created_on(project, name):
         fetch="all",
     )
     return next(row[0] for row in rows if str(row[1]).upper() == name.upper())
+
+
+def _column_types(project, name):
+    rows = project.run_sql(
+        f"describe table {project.database}.{project.test_schema}.{name}", fetch="all"
+    )
+    return {row[0]: row[1] for row in rows}
 
 
 def _orders(project):
@@ -165,6 +177,16 @@ class TestCustomIncrementalMerge(_CustomIncrementalBase):
         _, logs = run_dbt_and_capture(["run"])
         assert "No configuration changes were identified" in logs
         assert _created_on(project, "orders_ci") == created_on
+
+    def test_body_edit_without_the_flag_is_a_no_op(self, project):
+        created_on = _created_on(project, "orders_ci")
+        update_model(
+            project, "orders_ci", _ci_model(extra_columns=",\n    o.amount * 2 as doubled")
+        )
+        _, logs = run_dbt_and_capture(["run"])
+        assert "No configuration changes were identified" in logs
+        assert _created_on(project, "orders_ci") == created_on
+        assert "doubled" not in describe_dynamic_table(project, "orders_ci").query.lower()
 
     def test_full_refresh_rebuilds(self, project):
         project.run_sql(f"insert into {_orders(project)} values (1, 10)")
@@ -333,6 +355,246 @@ class TestCustomIncrementalCreateOrAlter(_CustomIncrementalBase):
         run_dbt(["run"])
         assert _created_on(project, "orders_ci") != created_on
         assert describe_dynamic_table(project, "orders_ci").refresh_mode != "CUSTOM_INCREMENTAL"
+
+
+ATTRIBUTES_SCHEMA = """
+version: 2
+models:
+  - name: orders_ci
+    description: Orders, merged by key
+    columns:
+      - name: order_id
+        description: The order key
+"""
+
+
+def _attributes_model(cluster_by="order_id"):
+    return _ci_model(
+        extra_config=(
+            f"cluster_by=['{cluster_by}'], copy_grants=true,"
+            " persist_docs={'relation': true, 'columns': true},"
+        )
+    )
+
+
+class TestCustomIncrementalAttributes(_CustomIncrementalBase):
+    @pytest.fixture(scope="class", autouse=True)
+    def models(self):
+        yield {
+            "sources.yml": SOURCES,
+            "schema.yml": ATTRIBUTES_SCHEMA,
+            "orders_ci.sql": _attributes_model(),
+        }
+
+    def test_persist_docs(self, project):
+        table_comment = project.run_sql(
+            f"select comment from {project.database}.information_schema.tables"
+            f" where table_schema = '{project.test_schema.upper()}' and table_name = 'ORDERS_CI'",
+            fetch="one",
+        )[0]
+        assert table_comment == "Orders, merged by key"
+        comment = project.run_sql(
+            f"select comment from {project.database}.information_schema.columns"
+            f" where table_schema = '{project.test_schema.upper()}'"
+            " and table_name = 'ORDERS_CI' and column_name = 'ORDER_ID'",
+            fetch="one",
+        )[0]
+        assert comment == "The order key"
+
+    def test_cluster_by_change_is_altered_in_place(self, project):
+        created_on = _created_on(project, "orders_ci")
+        update_model(project, "orders_ci", _attributes_model(cluster_by="amount"))
+        run_dbt(["run"])
+        assert _created_on(project, "orders_ci") == created_on
+        assert "AMOUNT" in describe_dynamic_table(project, "orders_ci").cluster_by.upper()
+
+    def test_copy_grants_keep_a_grant_across_full_refresh(self, project):
+        relation = f"{project.database}.{project.test_schema}.orders_ci"
+        project.run_sql(f"grant select on dynamic table {relation} to role public")
+        created_on = _created_on(project, "orders_ci")
+        run_dbt(["run", "--full-refresh"])
+        assert _created_on(project, "orders_ci") != created_on
+        grants = project.run_sql(f"show grants on dynamic table {relation}", fetch="all")
+        assert any(row[1] == "SELECT" and row[5] == "PUBLIC" for row in grants)
+
+
+EVENTS_MODEL = f"""
+{{{{ config(
+    materialized='dynamic_table',
+    snowflake_warehouse='{WAREHOUSE}',
+    refresh_mode='CUSTOM_INCREMENTAL',
+    incremental_strategy='merge',
+    unique_key='id',
+    scheduler='disable',
+) }}}}
+select id, name, ts_ntz, ts_ltz, ts_tz, payload, d, f, b
+from {{{{ changes(source('raw', 'events'), 'append_only') }}}}
+"""
+
+
+class TestCustomIncrementalColumnTypes(_CustomIncrementalBase):
+    """Discovered types are declared in the DDL (`SnowflakeColumn.data_type`)."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def models(self):
+        yield {"sources.yml": SOURCES, "events_ci.sql": EVENTS_MODEL}
+
+    @pytest.fixture(scope="function", autouse=True)
+    def setup(self, project):
+        project.run_sql(f"create schema if not exists {project.database}.{project.test_schema}")
+        project.run_sql(
+            f"create or replace table {project.database}.{project.test_schema}.events ("
+            "id number, name varchar(20), ts_ntz timestamp_ntz(3), ts_ltz timestamp_ltz,"
+            " ts_tz timestamp_tz, payload variant, d date, f float, b boolean"
+            ") change_tracking = true"
+        )
+        run_dbt(["run"])
+        yield
+        project.run_sql(f"drop schema if exists {project.test_schema} cascade")
+
+    def test_types_are_declared_and_values_round_trip(self, project):
+        types = _column_types(project, "events_ci")
+        assert types["ID"] == "NUMBER(38,0)"
+        assert types["NAME"] == "VARCHAR(20)"
+        # precision is dropped, so the declared type is the widest
+        assert types["TS_NTZ"] == "TIMESTAMP_NTZ(9)"
+        assert types["TS_LTZ"] == "TIMESTAMP_LTZ(9)"
+        assert types["TS_TZ"] == "TIMESTAMP_TZ(9)"
+        assert types["PAYLOAD"] == "VARIANT"
+        assert types["D"] == "DATE"
+        assert types["F"] == "FLOAT"
+        assert types["B"] == "BOOLEAN"
+
+        events = f"{project.database}.{project.test_schema}.events"
+        project.run_sql(
+            f"insert into {events} select 1, 'alice', '2026-01-02 03:04:05.678',"
+            " '2026-01-02 03:04:05 +01:00', '2026-01-02 03:04:05 +01:00',"
+            " object_construct('k', array_construct(1, 2)), '2026-01-02', 1.5, true"
+        )
+        refresh_dynamic_table(project, "events_ci")
+        source_row = project.run_sql(
+            f"select id, name, ts_ntz, ts_ltz, ts_tz, payload, d, f, b from {events}",
+            fetch="one",
+        )
+        dt_row = project.run_sql(
+            "select id, name, ts_ntz, ts_ltz, ts_tz, payload, d, f, b from"
+            f" {project.database}.{project.test_schema}.events_ci",
+            fetch="one",
+        )
+        assert dt_row == source_row
+
+
+class TestCustomIncrementalCteBody(_CustomIncrementalBase):
+    """A refresh body can't start with WITH, so the model SQL goes inside the USING subquery."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def models(self):
+        model = (
+            _ci_model()
+            .replace(
+                "select\n",
+                "with src as (\n    select * from {{ changes(source('raw', 'orders'), 'default') }}\n"
+                "    where not (METADATA$ACTION = 'DELETE' and METADATA$ISUPDATE)\n)\nselect\n",
+                1,
+            )
+            .replace(
+                "from {{ changes(source('raw', 'orders'), 'default') }} as o\n"
+                "-- an UPDATE is a DELETE + INSERT pair in CHANGES; keep one row per key\n"
+                "where not (o.METADATA$ACTION = 'DELETE' and o.METADATA$ISUPDATE)\n",
+                "from src as o\n",
+            )
+        )
+        assert model.lstrip().count("with src as") == 1
+        yield {"sources.yml": SOURCES, "orders_ci.sql": model}
+
+    def test_cte_model_builds_and_refreshes(self, project):
+        project.run_sql(f"insert into {_orders(project)} values (1, 10), (2, 20)")
+        refresh_dynamic_table(project, "orders_ci")
+        assert _rows(project, "orders_ci") == [(1, 10.0, False), (2, 20.0, False)]
+
+
+LABEL_COLUMNS = ["o.order_id", "o.amount", "o.amount::varchar(10) as label", IS_DELETED]
+
+
+class TestCustomIncrementalCreateOrAlterSchemaChanges(_CustomIncrementalBase):
+    """With the flag on, CREATE OR ALTER applies a widened or dropped column in place; a reorder or
+    a narrowed type fails with dbt's --full-refresh hint, and --full-refresh recovers."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def models(self):
+        yield {"sources.yml": SOURCES, "orders_ci.sql": _ci_model(columns=LABEL_COLUMNS)}
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"flags": {"snowflake_dynamic_table_create_or_alter": True}}
+
+    @pytest.mark.parametrize(
+        "columns, label_type",
+        [
+            (
+                ["o.order_id", "o.amount", "o.amount::varchar(20) as label", IS_DELETED],
+                "VARCHAR(20)",
+            ),
+            (["o.order_id", "o.amount", IS_DELETED], None),
+        ],
+        ids=["widen", "drop"],
+    )
+    def test_applied_in_place(self, project, columns, label_type):
+        created_on = _created_on(project, "orders_ci")
+        update_model(project, "orders_ci", _ci_model(columns=columns))
+        run_dbt(["run"])
+        assert _created_on(project, "orders_ci") == created_on
+        assert _column_types(project, "orders_ci").get("LABEL") == label_type
+
+    @pytest.mark.parametrize(
+        "columns",
+        [
+            ["o.order_id", "o.amount::varchar(10) as label", "o.amount", IS_DELETED],
+            ["o.order_id", "o.amount", "o.amount::varchar(5) as label", IS_DELETED],
+        ],
+        ids=["reorder", "narrow"],
+    )
+    def test_fails_with_the_full_refresh_hint_then_recovers(self, project, columns):
+        update_model(project, "orders_ci", _ci_model(columns=columns))
+        _, logs = run_dbt_and_capture(["run"], expect_pass=False)
+        assert "--full-refresh" in logs
+        run_dbt(["run", "--full-refresh"])
+        assert list(_column_types(project, "orders_ci")) == [
+            c.rsplit(" as ", 1)[-1].replace("o.", "").upper() for c in columns
+        ]
+
+
+class TestCustomIncrementalNoChangeTracking(_CustomIncrementalBase):
+    """Column discovery reads CHANGES, which needs change tracking on the source; Snowflake's error
+    is surfaced as is (same as dbt Fusion)."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def models(self):
+        yield {
+            "sources.yml": SOURCES,
+            "orders_ci.sql": _ci_model().replace(
+                "source('raw', 'orders')", "source('raw', 'untracked')"
+            ),
+        }
+
+    @pytest.fixture(scope="function", autouse=True)
+    def setup(self, project):
+        project.run_sql(f"create schema if not exists {project.database}.{project.test_schema}")
+        project.run_sql(
+            f"create or replace table {project.database}.{project.test_schema}.untracked"
+            " (order_id number, amount number(10,2))"
+        )
+        yield
+        project.run_sql(f"drop schema if exists {project.test_schema} cascade")
+
+    def test_fails_in_discovery_without_creating_the_table(self, project):
+        _, logs = run_dbt_and_capture(["run"], expect_pass=False)
+        assert "091930" in logs
+        assert not project.run_sql(
+            f"show dynamic tables like 'ORDERS_CI' in schema"
+            f" {project.database}.{project.test_schema}",
+            fetch="all",
+        )
 
 
 class TestCustomIncrementalValidation(_CustomIncrementalBase):
