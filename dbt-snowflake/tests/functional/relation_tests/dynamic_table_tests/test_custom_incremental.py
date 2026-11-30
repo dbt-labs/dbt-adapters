@@ -35,36 +35,48 @@ sources:
 
 
 IS_DELETED = "o.METADATA$ACTION = 'DELETE' and not o.METADATA$ISUPDATE as is_deleted"
+COLUMNS = ["o.order_id", "o.amount", IS_DELETED]
+
+
+def _update_filter(alias):
+    """An UPDATE is a DELETE + INSERT pair in CHANGES; keep one row per key."""
+    return f"not ({alias}METADATA$ACTION = 'DELETE' and {alias}METADATA$ISUPDATE)"
+
+
+def _ci_select(*, columns=COLUMNS, source="orders", mode="default"):
+    select_list = ",\n    ".join(columns)
+    return f"""select
+    {select_list}
+from {{{{ changes(source('raw', '{source}'), '{mode}') }}}} as o
+where {_update_filter("o.")}
+"""
 
 
 def _ci_model(
     *,
     unique_key="'order_id'",
     delete_condition="'DBT_INTERNAL_SOURCE.is_deleted'",
-    mode="default",
-    extra_config="",
-    extra_columns="",
-    columns=None,
+    scheduler="disable",
+    config=(),
+    body=None,
+    **select,
 ):
-    delete_config = f"delete_condition={delete_condition}," if delete_condition else ""
-    select_list = ",\n    ".join(columns or ["o.order_id", "o.amount", IS_DELETED])
-    return f"""
-{{{{ config(
-    materialized='dynamic_table',
-    snowflake_warehouse='{WAREHOUSE}',
-    refresh_mode='CUSTOM_INCREMENTAL',
-    incremental_strategy='merge',
-    unique_key={unique_key},
-    {delete_config}
-    scheduler='disable',
-    {extra_config}
-) }}}}
-select
-    {select_list}{extra_columns}
-from {{{{ changes(source('raw', 'orders'), '{mode}') }}}} as o
--- an UPDATE is a DELETE + INSERT pair in CHANGES; keep one row per key
-where not (o.METADATA$ACTION = 'DELETE' and o.METADATA$ISUPDATE)
-"""
+    """A CI DT model. `config` adds `key=value` entries to config(); `body` replaces the default
+    select (`_ci_select(**select)`)."""
+    entries = [
+        "materialized='dynamic_table'",
+        f"snowflake_warehouse='{WAREHOUSE}'",
+        "refresh_mode='CUSTOM_INCREMENTAL'",
+        "incremental_strategy='merge'",
+        f"unique_key={unique_key}",
+    ]
+    if delete_condition:
+        entries.append(f"delete_condition={delete_condition}")
+    if scheduler:
+        entries.append(f"scheduler='{scheduler}'")
+    entries.extend(config)
+    config_block = "{{ config(\n    " + ",\n    ".join(entries) + ",\n) }}"
+    return config_block + "\n" + (body if body is not None else _ci_select(**select))
 
 
 CI_MODEL = _ci_model()
@@ -181,7 +193,7 @@ class TestCustomIncrementalMerge(_CustomIncrementalBase):
     def test_body_edit_without_the_flag_is_a_no_op(self, project):
         created_on = _created_on(project, "orders_ci")
         update_model(
-            project, "orders_ci", _ci_model(extra_columns=",\n    o.amount * 2 as doubled")
+            project, "orders_ci", _ci_model(columns=[*COLUMNS, "o.amount * 2 as doubled"])
         )
         _, logs = run_dbt_and_capture(["run"])
         assert "No configuration changes were identified" in logs
@@ -207,7 +219,7 @@ class TestCustomIncrementalAlter(_CustomIncrementalBase):
         update_model(
             project,
             "orders_ci",
-            _ci_model(extra_config="target_lag='2 minutes',").replace("scheduler='disable',", ""),
+            _ci_model(scheduler=None, config=["target_lag='2 minutes'"]),
         )
         run_dbt(["run"])
         dynamic_table = describe_dynamic_table(project, "orders_ci")
@@ -226,7 +238,7 @@ class TestCustomIncrementalCompositeKeyAppendOnly(_CustomIncrementalBase):
                 unique_key="['order_id', 'amount']",
                 delete_condition=None,
                 mode="append_only",
-                extra_config="transient=true,",
+                config=["transient=true"],
             ),
         }
 
@@ -255,7 +267,10 @@ class TestCustomIncrementalEphemeralUpstream(_CustomIncrementalBase):
             "sources.yml": SOURCES,
             "multiplier.sql": "{{ config(materialized='ephemeral') }} select 2 as factor",
             "orders_ci.sql": _ci_model(
-                extra_columns=",\n    o.amount * (select factor from {{ ref('multiplier') }}) as doubled"
+                columns=[
+                    *COLUMNS,
+                    "o.amount * (select factor from {{ ref('multiplier') }}) as doubled",
+                ]
             ),
         }
 
@@ -333,7 +348,7 @@ class TestCustomIncrementalCreateOrAlter(_CustomIncrementalBase):
         created_on = _created_on(project, "orders_ci")
 
         update_model(
-            project, "orders_ci", _ci_model(extra_columns=",\n    o.amount * 2 as doubled")
+            project, "orders_ci", _ci_model(columns=[*COLUMNS, "o.amount * 2 as doubled"])
         )
         run_dbt(["run"])
         assert _created_on(project, "orders_ci") == created_on
@@ -370,10 +385,11 @@ models:
 
 def _attributes_model(cluster_by="order_id"):
     return _ci_model(
-        extra_config=(
-            f"cluster_by=['{cluster_by}'], copy_grants=true,"
-            " persist_docs={'relation': true, 'columns': true},"
-        )
+        config=[
+            f"cluster_by=['{cluster_by}']",
+            "copy_grants=true",
+            "persist_docs={'relation': true, 'columns': true}",
+        ]
     )
 
 
@@ -484,28 +500,21 @@ class TestCustomIncrementalColumnTypes(_CustomIncrementalBase):
         assert dt_row == source_row
 
 
+CTE_BODY = f"""with src as (
+    select * from {{{{ changes(source('raw', 'orders'), 'default') }}}}
+    where {_update_filter("")}
+)
+select o.order_id, o.amount, {IS_DELETED}
+from src as o
+"""
+
+
 class TestCustomIncrementalCteBody(_CustomIncrementalBase):
     """A refresh body can't start with WITH, so the model SQL goes inside the USING subquery."""
 
     @pytest.fixture(scope="class", autouse=True)
     def models(self):
-        model = (
-            _ci_model()
-            .replace(
-                "select\n",
-                "with src as (\n    select * from {{ changes(source('raw', 'orders'), 'default') }}\n"
-                "    where not (METADATA$ACTION = 'DELETE' and METADATA$ISUPDATE)\n)\nselect\n",
-                1,
-            )
-            .replace(
-                "from {{ changes(source('raw', 'orders'), 'default') }} as o\n"
-                "-- an UPDATE is a DELETE + INSERT pair in CHANGES; keep one row per key\n"
-                "where not (o.METADATA$ACTION = 'DELETE' and o.METADATA$ISUPDATE)\n",
-                "from src as o\n",
-            )
-        )
-        assert model.lstrip().count("with src as") == 1
-        yield {"sources.yml": SOURCES, "orders_ci.sql": model}
+        yield {"sources.yml": SOURCES, "orders_ci.sql": _ci_model(body=CTE_BODY)}
 
     def test_cte_model_builds_and_refreshes(self, project):
         project.run_sql(f"insert into {_orders(project)} values (1, 10), (2, 20)")
@@ -547,21 +556,27 @@ class TestCustomIncrementalCreateOrAlterSchemaChanges(_CustomIncrementalBase):
         assert _column_types(project, "orders_ci").get("LABEL") == label_type
 
     @pytest.mark.parametrize(
-        "columns",
+        "columns, expected_names",
         [
-            ["o.order_id", "o.amount::varchar(10) as label", "o.amount", IS_DELETED],
-            ["o.order_id", "o.amount", "o.amount::varchar(5) as label", IS_DELETED],
+            (
+                ["o.order_id", "o.amount::varchar(10) as label", "o.amount", IS_DELETED],
+                ["ORDER_ID", "LABEL", "AMOUNT", "IS_DELETED"],
+            ),
+            (
+                ["o.order_id", "o.amount", "o.amount::varchar(5) as label", IS_DELETED],
+                ["ORDER_ID", "AMOUNT", "LABEL", "IS_DELETED"],
+            ),
         ],
         ids=["reorder", "narrow"],
     )
-    def test_fails_with_the_full_refresh_hint_then_recovers(self, project, columns):
+    def test_fails_with_the_full_refresh_hint_then_recovers(
+        self, project, columns, expected_names
+    ):
         update_model(project, "orders_ci", _ci_model(columns=columns))
         _, logs = run_dbt_and_capture(["run"], expect_pass=False)
         assert "--full-refresh" in logs
         run_dbt(["run", "--full-refresh"])
-        assert list(_column_types(project, "orders_ci")) == [
-            c.rsplit(" as ", 1)[-1].replace("o.", "").upper() for c in columns
-        ]
+        assert list(_column_types(project, "orders_ci")) == expected_names
 
 
 class TestCustomIncrementalNoChangeTracking(_CustomIncrementalBase):
@@ -572,9 +587,7 @@ class TestCustomIncrementalNoChangeTracking(_CustomIncrementalBase):
     def models(self):
         yield {
             "sources.yml": SOURCES,
-            "orders_ci.sql": _ci_model().replace(
-                "source('raw', 'orders')", "source('raw', 'untracked')"
-            ),
+            "orders_ci.sql": _ci_model(source="untracked"),
         }
 
     @pytest.fixture(scope="function", autouse=True)
