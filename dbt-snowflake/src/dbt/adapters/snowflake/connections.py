@@ -354,8 +354,8 @@ class SnowflakeCredentials(Credentials):
         first dot, without the `-<id>` of a `global` account. Connector 5.x logs in with the
         whole dotted value, which Snowflake can reject with HTTP 404 ("250001 ... Failed to
         login"), for example for org-account names and for locators whose underscores
-        `__post_init__` turned into hyphens. On 5.x, pass the name as 4.x does, plus the host
-        5.x would have built from the full value, unless the profile sets `host`.
+        `__post_init__` turned into hyphens. On 5.x, pass the name and, unless the profile sets
+        `host`, the host as 4.x builds them.
         """
         if _connector_major_version() < 5 or "." not in self.account:
             return {"account": self.account}
@@ -365,7 +365,9 @@ class SnowflakeCredentials(Credentials):
             name = name.rsplit("-", 1)[0]
         args: Dict[str, Any] = {"account": name}
         if not self.host:
-            args["host"] = f"{self.account}.snowflakecomputing.com"
+            # like connector 4.x, China regions (`cn-...`) use the .cn domain
+            tld = "cn" if labels[1].lower().startswith("cn-") else "com"
+            args["host"] = f"{self.account}.snowflakecomputing.{tld}"
         return args
 
     def auth_args(self):

@@ -421,6 +421,11 @@ class TestSnowflakeCredentialsAccountArgs:
                 {"account": "abc_def-1a2b3c.global"},
                 {"account": "abc-def", "host": "abc-def-1a2b3c.global.snowflakecomputing.com"},
             ),
+            (
+                5,
+                {"account": "xy12345.cn-north-1"},
+                {"account": "xy12345", "host": "xy12345.cn-north-1.snowflakecomputing.cn"},
+            ),
             # a host set in the profile is passed by `auth_args()`; only the name is trimmed
             (
                 5,
@@ -438,6 +443,7 @@ class TestSnowflakeCredentialsAccountArgs:
             "5_region_and_cloud",
             "5_privatelink",
             "5_global",
+            "5_china",
             "5_profile_host",
         ],
     )
