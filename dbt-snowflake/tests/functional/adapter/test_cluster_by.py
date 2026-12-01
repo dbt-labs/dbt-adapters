@@ -142,25 +142,26 @@ class TestIncrementalOnClusterByChange:
 
     def test_on_cluster_by_change(self, project):
         run_dbt(["run", "--vars", "{cluster_by: a}"])
-        assert self._clustering_key(project) == "LINEAR(A)"
+        assert self._clustering_key(project) == "LINEAR(a)"
 
         _, logs = self._run("b", "ignore")
         assert _MISMATCH_MESSAGE not in logs
-        assert self._clustering_key(project) == "LINEAR(A)"
+        assert self._clustering_key(project) == "LINEAR(a)"
 
         _, logs = self._run("b", "warn")
         assert _MISMATCH_MESSAGE in logs
-        assert self._clustering_key(project) == "LINEAR(A)"
+        assert self._clustering_key(project) == "LINEAR(a)"
 
-        self._run("b", "fail", expect_pass=False)
-        assert self._clustering_key(project) == "LINEAR(A)"
+        _, logs = self._run("b", "fail", expect_pass=False)
+        assert _MISMATCH_MESSAGE in logs
+        assert self._clustering_key(project) == "LINEAR(a)"
 
         self._run("b", "alter")
-        assert self._clustering_key(project) == "LINEAR(B)"
+        assert self._clustering_key(project) == "LINEAR(b)"
 
         _, logs = self._run("b", "alter")
         assert "Applying CLUSTER BY change" not in logs
-        assert self._clustering_key(project) == "LINEAR(B)"
+        assert self._clustering_key(project) == "LINEAR(b)"
 
         self._run("null", "alter")
         assert self._clustering_key(project) is None
