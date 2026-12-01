@@ -26,7 +26,11 @@ from .utils import (
     mock_connection,
     TestAdapterConversions,
     load_internal_manifest_macros,
+    ignore_connector_4_http_error_warnings,
 )
+
+# the tests patch the connector's major version to 4
+pytestmark = ignore_connector_4_http_error_warnings
 
 
 class TestSnowflakeAdapter(unittest.TestCase):
@@ -429,6 +433,27 @@ class TestSnowflakeAdapter(unittest.TestCase):
                 ),
             ]
         )
+
+    def test_dotted_account_is_passed_unchanged_on_connector_4(self):
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account.us-east-1")
+        self.assertNotIn("host", kwargs)
+
+    def test_dotted_account_logs_in_like_connector_4_on_connector_5(self):
+        self.connector_major_version.return_value = 5
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account")
+        self.assertEqual(kwargs["host"], "test-account.us-east-1.snowflakecomputing.com")
 
     def test_client_has_query_tag(self):
         self.config.credentials = self.config.credentials.replace(query_tag="test_query_tag")

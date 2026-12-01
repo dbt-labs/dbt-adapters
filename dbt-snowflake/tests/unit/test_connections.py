@@ -1,13 +1,19 @@
 import os
 import pytest
 import logging
+import warnings
 from importlib import reload
 from unittest.mock import Mock, patch, call
 import multiprocessing
+import snowflake.connector.errors
+from snowflake.connector.errors import DatabaseError, Error, InternalError
+from dbt.adapters.contracts.connection import Connection
 from dbt.adapters.exceptions.connection import FailedToConnectError
 from dbt_common.exceptions import DbtConfigError
 import dbt.adapters.snowflake.connections as connections
 import dbt.adapters.events.logging
+
+from .utils import ignore_connector_4_http_error_warnings
 
 
 class TestSnowflakeLogging:
@@ -389,6 +395,202 @@ class TestSnowflakeCredentialsLogoutArgs:
             assert creds.logout_args() == expected_args
 
 
+class TestSnowflakeCredentialsAccountArgs:
+    """account_args() passes connector 5.x the account name that 4.x logs in with"""
+
+    @pytest.mark.parametrize(
+        "connector_major_version,profile_settings,expected_args",
+        [
+            # connector 4.x trims a dotted account itself
+            (4, {"account": "abc_def.us-east-1"}, {"account": "abc-def.us-east-1"}),
+            (5, {"account": "myorg-abc_def"}, {"account": "myorg-abc-def"}),
+            (
+                5,
+                {"account": "abc_def.us-east-1"},
+                {"account": "abc-def", "host": "abc-def.us-east-1.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "xy12345.us-east-2.aws"},
+                {"account": "xy12345", "host": "xy12345.us-east-2.aws.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "myorg-abc_def.privatelink"},
+                {
+                    "account": "myorg-abc-def",
+                    "host": "myorg-abc-def.privatelink.snowflakecomputing.com",
+                },
+            ),
+            (
+                5,
+                {"account": "abc_def-1a2b3c.global"},
+                {"account": "abc-def", "host": "abc-def-1a2b3c.global.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "xy12345.cn-north-1"},
+                {"account": "xy12345", "host": "xy12345.cn-north-1.snowflakecomputing.cn"},
+            ),
+            # a host set in the profile is passed by `auth_args()`; only the name is trimmed
+            (
+                5,
+                {
+                    "account": "abc_def.us-east-1",
+                    "host": "abc_def.us-east-1.snowflakecomputing.com",
+                },
+                {"account": "abc-def"},
+            ),
+        ],
+        ids=[
+            "4_dotted",
+            "5_undotted",
+            "5_region",
+            "5_region_and_cloud",
+            "5_privatelink",
+            "5_global",
+            "5_china",
+            "5_profile_host",
+        ],
+    )
+    def test_account_args(self, connector_major_version, profile_settings, expected_args):
+        creds = connections.SnowflakeCredentials(
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+            **profile_settings,
+        )
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            assert creds.account_args() == expected_args
+
+
+@ignore_connector_4_http_error_warnings
+class TestSnowflakeConnectRetryableExceptions:
+    """Connector 5.x never raises the HTTP error classes that 4.x raises while connecting, and
+    touching them emits a DeprecationWarning, so dbt only retries on them with 4.x"""
+
+    HTTP_ERROR_NAMES = (
+        "InternalServerError",
+        "ServiceUnavailableError",
+        "GatewayTimeoutError",
+        "RequestTimeoutError",
+        "BadGatewayError",
+        "OtherHTTPRetryableError",
+        "BindUploadError",
+    )
+
+    @pytest.fixture
+    def base_credentials(self):
+        return {
+            "account": "test_account",
+            "user": "test_user",
+            "password": "test_password",
+            "database": "test_db",
+            "schema": "test_schema",
+        }
+
+    @classmethod
+    def http_errors(cls):
+        return [getattr(snowflake.connector.errors, name) for name in cls.HTTP_ERROR_NAMES]
+
+    @pytest.mark.parametrize("connector_major_version", [4, 5])
+    @pytest.mark.parametrize(
+        "profile_settings,expected_leading",
+        [
+            ({}, [InternalError]),
+            ({"retry_on_database_errors": True}, [DatabaseError, InternalError]),
+        ],
+        ids=["default", "retry_on_database_errors"],
+    )
+    def test_retryable_exceptions(
+        self, base_credentials, connector_major_version, profile_settings, expected_leading
+    ):
+        creds = connections.SnowflakeCredentials(**base_credentials, **profile_settings)
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            retryable = creds.connect_retryable_exceptions()
+        expected_http_errors = self.http_errors() if connector_major_version == 4 else []
+        assert retryable == expected_leading + expected_http_errors
+
+    @pytest.mark.parametrize("connector_major_version", [4, 5])
+    def test_retry_all(self, base_credentials, connector_major_version):
+        creds = connections.SnowflakeCredentials(
+            **base_credentials, retry_all=True, retry_on_database_errors=True
+        )
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            assert creds.connect_retryable_exceptions() == [Error]
+
+    def test_connector_5_does_not_touch_deprecated_errors(self, base_credentials):
+        creds = connections.SnowflakeCredentials(**base_credentials)
+        with patch.object(connections, "_connector_major_version", return_value=5):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                creds.connect_retryable_exceptions()
+
+    def test_deprecated_errors_are_not_imported(self):
+        for name in self.HTTP_ERROR_NAMES:
+            assert not hasattr(connections, name)
+
+    @pytest.mark.parametrize(
+        "connector_major_version,error_name",
+        [(4, "ServiceUnavailableError"), (5, "InternalError")],
+    )
+    def test_open_retries(self, base_credentials, connector_major_version, error_name):
+        creds = connections.SnowflakeCredentials(
+            **base_credentials, connect_retries=1, connect_timeout=0
+        )
+        connection = Connection(type="snowflake", name="test", credentials=creds)
+        handle = Mock()
+        error = getattr(snowflake.connector.errors, error_name)(msg="transient")
+        with (
+            patch.object(
+                connections, "_connector_major_version", return_value=connector_major_version
+            ),
+            patch.object(connections, "get_record_mode_from_env", return_value=None),
+            patch.object(
+                connections.snowflake.connector, "connect", side_effect=[error, handle]
+            ) as connect,
+        ):
+            connections.SnowflakeConnectionManager.open(connection)
+        assert connect.call_count == 2
+        assert connection.state == "open"
+        assert connection.handle is handle
+
+
+class TestSnowflakeCredentialsTokenCacheArgs:
+    """Connector 5.x treats `client_request_mfa_token` as a deprecated alias of
+    `client_store_temporary_credential`, so dbt only passes it on 4.x"""
+
+    @pytest.mark.parametrize(
+        "connector_major_version,expect_mfa_token",
+        [(4, True), (5, False)],
+    )
+    def test_token_cache_args(self, connector_major_version, expect_mfa_token):
+        creds = connections.SnowflakeCredentials(
+            account="test_account",
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+            authenticator="username_password_mfa",
+        )
+        with (
+            patch.object(
+                connections, "_connector_major_version", return_value=connector_major_version
+            ),
+            patch.object(creds, "_get_private_key", return_value=None),
+        ):
+            args = creds.auth_args()
+        assert args["client_store_temporary_credential"] is True
+        assert ("client_request_mfa_token" in args) is expect_mfa_token
+
+
 class TestSnowflakeCredentialsPATAuth:
     """Test suite for Programmatic Access Token (PAT) authentication"""
 
@@ -574,3 +776,45 @@ def test_connnections_credentials_wif_authenticator_fails_with_entra_resource_an
         "workload_identity_entra_resource can only be set if workload_identity_provider is Azure"
         in str(excinfo)
     )
+
+
+class TestAddQueryBindings:
+    """Decimal bindings are passed to the connector as strings: connector 4.x quotes
+    Decimals in client-side binding, 5.x renders them bare (NaN/Infinity -> invalid SQL)"""
+
+    def _bindings_sent(self, bindings):
+        manager = connections.SnowflakeConnectionManager.__new__(
+            connections.SnowflakeConnectionManager
+        )
+        with patch.object(
+            manager, "_add_standard_queries", return_value=(Mock(), Mock())
+        ) as add_standard:
+            manager.add_query("insert into t values (%s, %s, %s, %s, %s)", bindings=bindings)
+        return add_standard.call_args.kwargs["bindings"]
+
+    def test_decimals_are_bound_as_strings(self):
+        from decimal import Decimal
+
+        sent = self._bindings_sent(
+            [
+                Decimal("1.5"),
+                Decimal("NaN"),
+                Decimal("Infinity"),
+                Decimal("-Infinity"),
+                Decimal("1E+3"),
+            ]
+        )
+        assert sent == ("1.5", "NaN", "Infinity", "-Infinity", "1E+3")
+
+    def test_decimals_inside_list_bindings_are_bound_as_strings(self):
+        from decimal import Decimal
+
+        sent = self._bindings_sent([[Decimal("1"), Decimal("NaN"), 3], "a"])
+        assert sent == (["1", "NaN", 3], "a")
+
+    def test_other_types_are_unchanged(self):
+        import datetime
+
+        ts = datetime.datetime(2024, 1, 2, 3, 4, 5)
+        sent = self._bindings_sent(iter([1, 2.5, "a", None, ts]))
+        assert sent == (1, 2.5, "a", None, ts)
