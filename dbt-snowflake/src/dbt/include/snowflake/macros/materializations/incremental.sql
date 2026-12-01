@@ -165,6 +165,7 @@
   {% set grant_config = config.get('grants') %}
 
   {% set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') %}
+  {% set on_cluster_by_change = snowflake__validate_on_cluster_by_change(config.get('on_cluster_by_change')) %}
 
   {{ run_hooks(pre_hooks) }}
 
@@ -222,6 +223,11 @@
     {% set dest_columns = process_schema_changes(on_schema_change, tmp_relation, existing_relation) %}
     {% if not dest_columns %}
       {% set dest_columns = adapter.get_columns_in_relation(existing_relation) %}
+    {% endif %}
+
+    {#-- Python models never apply cluster_by, and catalog-linked tables reject it --#}
+    {% if on_cluster_by_change != 'ignore' and language == 'sql' and not is_catalog_linked_db %}
+      {% do snowflake__process_cluster_by_change(on_cluster_by_change, target_relation, catalog_relation) %}
     {% endif %}
 
     {% set unique_key = snowflake__quote_glue_columns(unique_key, dest_columns, catalog_relation) %}

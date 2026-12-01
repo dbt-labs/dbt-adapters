@@ -59,6 +59,7 @@ from dbt.adapters.snowflake.catalogs import (
     IcebergRestCatalogIntegration,
 )
 from dbt.adapters.snowflake.relation_configs import SnowflakeRelationType
+from dbt.adapters.snowflake.relation_configs._normalize import normalize_cluster_by
 from dbt.adapters.snowflake.relation_configs.interactive_table import INTERACTIVE_TABLE_COLUMNS
 
 from dbt.adapters.snowflake import SnowflakeColumn
@@ -147,6 +148,7 @@ class SnowflakeConfig(AdapterConfig):
     partition_by: Optional[Union[str, List[str]]] = None
     cluster_by: Optional[Union[str, List[str]]] = None
     automatic_clustering: Optional[bool] = None
+    on_cluster_by_change: Optional[str] = None
     secure: Optional[bool] = None
     copy_grants: Optional[bool] = None
     copy_tags: Optional[bool] = None
@@ -905,6 +907,42 @@ CALL {proc_name}();
         selected = exact_match.select(select_columns)
 
         return {"interactive_table": selected}
+
+    @available
+    def compare_cluster_by(
+        self, relation: SnowflakeRelation, cluster_by: Optional[str]
+    ) -> Dict[str, Any]:
+        """Compare a table's live clustering key with the configured one. `SHOW ... LIKE`
+        pattern-matches, so results are filtered to an exact name match."""
+        quoting = relation.quote_policy
+        schema = f'"{relation.schema}"' if quoting.schema else relation.schema
+        database = f'"{relation.database}"' if quoting.database else relation.database
+        show_sql = (
+            f"show tables like '{_sql_literal(relation.identifier)}' "
+            f"in schema {database}.{schema}"
+        )
+        _, tables_table = self.execute(show_sql, fetch=True)
+        tables_table = tables_table.rename(
+            column_names=[name.lower() for name in tables_table.column_names]
+        )
+
+        if quoting.identifier:
+            matches = [row for row in tables_table.rows if row.get("name") == relation.identifier]
+        else:
+            identifier_upper = (relation.identifier or "").upper()
+            matches = [
+                row
+                for row in tables_table.rows
+                if (row.get("name") or "").upper() == identifier_upper
+            ]
+        if not matches:
+            raise DbtRuntimeError(f"Could not find table: {relation}")
+
+        live_cluster_by = matches[0].get("cluster_by") or None
+        return {
+            "changed": normalize_cluster_by(live_cluster_by) != normalize_cluster_by(cluster_by),
+            "live_cluster_by": live_cluster_by,
+        }
 
     def _query_dynamic_table_transient_status(self, relation: SnowflakeRelation) -> bool:
         """

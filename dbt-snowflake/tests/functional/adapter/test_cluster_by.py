@@ -1,5 +1,5 @@
 import pytest
-from dbt.tests.util import check_table_does_exist, run_dbt
+from dbt.tests.util import check_table_does_exist, run_dbt, run_dbt_and_capture
 
 _SEED_CSV = """
 id,first_name,last_name,email,product_id
@@ -121,3 +121,58 @@ class TestClusterBy:
             dynamic_table_3="DYNAMIC_TABLE_3",
             dynamic_table_4="DYNAMIC_TABLE_4",
         )
+
+
+_INCREMENTAL_SQL = """
+{{ config(
+    materialized='incremental',
+    cluster_by=var('cluster_by', none),
+    on_cluster_by_change=var('on_cluster_by_change', 'ignore'),
+) }}
+select 1 as a, 2 as b
+"""
+
+_MISMATCH_MESSAGE = "does not match the clustering key"
+
+
+class TestIncrementalOnClusterByChange:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"incremental_model.sql": _INCREMENTAL_SQL}
+
+    def test_on_cluster_by_change(self, project):
+        run_dbt(["run", "--vars", "{cluster_by: a}"])
+        assert self._clustering_key(project) == "LINEAR(A)"
+
+        _, logs = self._run("b", "ignore")
+        assert _MISMATCH_MESSAGE not in logs
+        assert self._clustering_key(project) == "LINEAR(A)"
+
+        _, logs = self._run("b", "warn")
+        assert _MISMATCH_MESSAGE in logs
+        assert self._clustering_key(project) == "LINEAR(A)"
+
+        self._run("b", "fail", expect_pass=False)
+        assert self._clustering_key(project) == "LINEAR(A)"
+
+        self._run("b", "alter")
+        assert self._clustering_key(project) == "LINEAR(B)"
+
+        _, logs = self._run("b", "alter")
+        assert "Applying CLUSTER BY change" not in logs
+        assert self._clustering_key(project) == "LINEAR(B)"
+
+        self._run("null", "alter")
+        assert self._clustering_key(project) is None
+
+    def _run(self, cluster_by, on_cluster_by_change, expect_pass=True):
+        vars = f"{{cluster_by: {cluster_by}, on_cluster_by_change: {on_cluster_by_change}}}"
+        return run_dbt_and_capture(["--debug", "run", "--vars", vars], expect_pass=expect_pass)
+
+    def _clustering_key(self, project):
+        row = project.run_sql(
+            "select clustering_key from {database}.information_schema.tables "
+            "where table_schema = upper('{schema}') and table_name = 'INCREMENTAL_MODEL'",
+            fetch="one",
+        )
+        return row[0]
