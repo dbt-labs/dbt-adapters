@@ -361,6 +361,11 @@ class AthenaCursor:
             self._client.stop_query_execution(QueryExecutionId=self._query_execution_id)
 
     def _is_plain_text_result(self, query_execution: QueryExecutionTypeDef) -> bool:
+        # The DuckDB engine returns tabular results, with a header row, for all
+        # statement types, including DDL, utility statements and EXPLAIN.
+        engine_version = query_execution.get("EngineVersion", {}).get("EffectiveEngineVersion")
+        if is_duckdb_engine_version(engine_version):
+            return False
         statement_type = query_execution.get("StatementType", None)
         statement_subtype = query_execution.get("SubstatementType", None)
         return (
