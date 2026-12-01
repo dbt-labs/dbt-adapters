@@ -491,6 +491,34 @@ class TestSnowflakeConnectRetryableExceptions:
         assert connection.handle is handle
 
 
+class TestSnowflakeCredentialsTokenCacheArgs:
+    """Connector 5.x treats `client_request_mfa_token` as a deprecated alias of
+    `client_store_temporary_credential`, so dbt only passes it on 4.x"""
+
+    @pytest.mark.parametrize(
+        "connector_major_version,expect_mfa_token",
+        [(4, True), (5, False)],
+    )
+    def test_token_cache_args(self, connector_major_version, expect_mfa_token):
+        creds = connections.SnowflakeCredentials(
+            account="test_account",
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+            authenticator="username_password_mfa",
+        )
+        with (
+            patch.object(
+                connections, "_connector_major_version", return_value=connector_major_version
+            ),
+            patch.object(creds, "_get_private_key", return_value=None),
+        ):
+            args = creds.auth_args()
+        assert args["client_store_temporary_credential"] is True
+        assert ("client_request_mfa_token" in args) is expect_mfa_token
+
+
 class TestSnowflakeCredentialsPATAuth:
     """Test suite for Programmatic Access Token (PAT) authentication"""
 
@@ -676,3 +704,45 @@ def test_connnections_credentials_wif_authenticator_fails_with_entra_resource_an
         "workload_identity_entra_resource can only be set if workload_identity_provider is Azure"
         in str(excinfo)
     )
+
+
+class TestAddQueryBindings:
+    """Decimal bindings are passed to the connector as strings: connector 4.x quotes
+    Decimals in client-side binding, 5.x renders them bare (NaN/Infinity -> invalid SQL)"""
+
+    def _bindings_sent(self, bindings):
+        manager = connections.SnowflakeConnectionManager.__new__(
+            connections.SnowflakeConnectionManager
+        )
+        with patch.object(
+            manager, "_add_standard_queries", return_value=(Mock(), Mock())
+        ) as add_standard:
+            manager.add_query("insert into t values (%s, %s, %s, %s, %s)", bindings=bindings)
+        return add_standard.call_args.kwargs["bindings"]
+
+    def test_decimals_are_bound_as_strings(self):
+        from decimal import Decimal
+
+        sent = self._bindings_sent(
+            [
+                Decimal("1.5"),
+                Decimal("NaN"),
+                Decimal("Infinity"),
+                Decimal("-Infinity"),
+                Decimal("1E+3"),
+            ]
+        )
+        assert sent == ("1.5", "NaN", "Infinity", "-Infinity", "1E+3")
+
+    def test_decimals_inside_list_bindings_are_bound_as_strings(self):
+        from decimal import Decimal
+
+        sent = self._bindings_sent([[Decimal("1"), Decimal("NaN"), 3], "a"])
+        assert sent == (["1", "NaN", 3], "a")
+
+    def test_other_types_are_unchanged(self):
+        import datetime
+
+        ts = datetime.datetime(2024, 1, 2, 3, 4, 5)
+        sent = self._bindings_sent(iter([1, 2.5, "a", None, ts]))
+        assert sent == (1, 2.5, "a", None, ts)
