@@ -88,6 +88,7 @@ from dbt.adapters.athena.utils import (
     get_catalog_id,
     get_catalog_type,
     get_chunks,
+    is_duckdb_engine_version,
     is_valid_table_parameter_key,
     stringify_table_parameter_value,
 )
@@ -375,6 +376,31 @@ class AthenaAdapter(SQLAdapter):
             return output_location is not None and output_location_enforced
         else:
             return False
+
+    @available
+    def get_engine_version(self) -> Optional[str]:
+        """
+        Returns the effective engine version of the configured work group, e.g.
+        "Athena engine version 3" or "DuckDB", or None when it can't be determined
+        (no work group configured, or the work group check is skipped).
+        """
+        conn = self.connections.get_thread_connection()
+        creds = conn.credentials
+
+        if creds.work_group and not creds.skip_workgroup_check:
+            work_group = self._get_work_group(creds.work_group)
+            return (
+                work_group.get("WorkGroup", {})
+                .get("Configuration", {})
+                .get("EngineVersion", {})
+                .get("EffectiveEngineVersion", None)
+            )
+        else:
+            return None
+
+    @available
+    def is_duckdb_engine(self) -> bool:
+        return is_duckdb_engine_version(self.get_engine_version())
 
     def _s3_table_prefix(
         self, s3_data_dir: Optional[str], s3_tmp_table_dir: Optional[str], is_temporary_table: bool

@@ -394,6 +394,18 @@ class MockAWSService:
             },
         )
 
+    def create_work_group_with_engine_version(self, work_group_name: str, engine_version: str):
+        athena = boto3.client("athena", region_name=AWS_REGION)
+        athena.create_work_group(
+            Name=work_group_name,
+            Configuration={
+                "EngineVersion": {
+                    "SelectedEngineVersion": engine_version,
+                    "EffectiveEngineVersion": engine_version,
+                },
+            },
+        )
+
     def create_work_group_no_output_location(self, work_group_name: str):
         athena = boto3.client("athena", region_name=AWS_REGION)
         athena.create_work_group(
