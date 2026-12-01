@@ -1293,3 +1293,45 @@ class TestAthenaCursor:
         cursor.execute("SELECT * FROM table")
         rows = list(cursor.fetchall())
         assert rows == [(None,) * len(types)]
+
+    @pytest.mark.parametrize("query", DDL_AND_UTILITY_QUERIES)
+    def test_fetch_skips_the_header_row_of_duckdb_engine_utility_query_results(
+        self, cursor, athena_client, query
+    ):
+        statement_type, statement_subtype, query_string = query
+        page = self._create_page(athena_client, [("explain_key", "VARCHAR")], [["physical_plan"]])
+        query_execution = self._utility_query_execution(statement_type, statement_subtype)
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "SelectedEngineVersion": "DuckDB",
+            "EffectiveEngineVersion": "DuckDB",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute(query_string)
+        assert cursor.fetchall() == [("physical_plan",)]
+
+    def test_fetch_handles_duckdb_engine_ddl_results_without_rows(self, cursor, athena_client):
+        page = self._create_page(athena_client, [("Count", "BIGINT")], [])
+        query_execution = self._utility_query_execution("DDL", "CREATE_VIEW")
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "EffectiveEngineVersion": "DuckDB",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("CREATE VIEW v AS SELECT 1")
+        assert cursor.fetchall() == []
+
+    def test_fetch_does_not_skip_the_first_row_of_trino_engine_utility_query_results(
+        self, cursor, athena_client
+    ):
+        page = self._create_page(
+            athena_client, [("_", "string")], [["row0"]], include_header=False
+        )
+        query_execution = self._utility_query_execution("UTILITY", "DESCRIBE_TABLE")
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "EffectiveEngineVersion": "Athena engine version 3",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("DESCRIBE some_table")
+        assert cursor.fetchall() == [("row0",)]
