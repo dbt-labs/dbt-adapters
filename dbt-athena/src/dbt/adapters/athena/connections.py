@@ -491,21 +491,39 @@ class AthenaResultSet(Iterator[Row]):
         else:
             raise AthenaError("No column info found")
 
+    INTEGER_TYPES = frozenset(
+        {
+            "tinyint",
+            "smallint",
+            "int",
+            "integer",
+            "bigint",
+            # DuckDB engine
+            "hugeint",
+            "utinyint",
+            "usmallint",
+            "uinteger",
+            "ubigint",
+            "uhugeint",
+        }
+    )
+    FLOAT_TYPES = frozenset({"real", "float", "double"})
+    DECIMAL_TYPES = frozenset({"decimal", "numeric"})
+
     def _convert_type(self, column_info: ColumnMetadata, datum: DatumTypeDef) -> Cell:
         if "VarCharValue" not in datum:
             return None
         value = datum["VarCharValue"]
-        type = column_info[1]
-        if (
-            type == "int"
-            or type == "integer"
-            or type == "bigint"
-            or type == "tinyint"
-            or type == "smallint"
-        ):
+        # The Trino-based engines report lowercase type names ("bigint"), while
+        # the DuckDB engine reports uppercase names, some with parameters
+        # ("BIGINT", "DECIMAL(10,2)"), so compare on the normalized base name.
+        type = column_info[1].split("(", 1)[0].strip().lower()
+        if type in self.INTEGER_TYPES:
             return int(value)
-        elif type == "float" or type == "double":
+        elif type in self.FLOAT_TYPES:
             return float(value)
+        elif type in self.DECIMAL_TYPES:
+            return Decimal(value)
         elif type == "boolean":
             return value.lower() != "false"
         elif type == "date":

@@ -1,4 +1,5 @@
 import datetime
+from decimal import Decimal
 from datetime import timezone
 from zoneinfo import ZoneInfo
 import math
@@ -1293,6 +1294,57 @@ class TestAthenaCursor:
         cursor.execute("SELECT * FROM table")
         rows = list(cursor.fetchall())
         assert rows == [(None,) * len(types)]
+
+    def test_fetch_converts_decimals(self, cursor, athena_client):
+        data = [["1.5"], ["-0.25"], ["12345678901234567890.123"]]
+        page = self._create_page(athena_client, [("n", "decimal")], data)
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        rows = list(cursor.fetchall())
+        assert rows == [
+            (Decimal("1.5"),),
+            (Decimal("-0.25"),),
+            (Decimal("12345678901234567890.123"),),
+        ]
+
+    def test_fetch_converts_reals(self, cursor, athena_client):
+        page = self._create_page(athena_client, [("n", "real")], [["1.5"]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(1.5,)]
+
+    @pytest.mark.parametrize(
+        "type_name,value,expected",
+        [
+            ("TINYINT", "1", 1),
+            ("SMALLINT", "1", 1),
+            ("INTEGER", "-1", -1),
+            ("BIGINT", "9223372036854775807", 9223372036854775807),
+            ("HUGEINT", "170141183460469231731687303715884105727", 2**127 - 1),
+            ("UTINYINT", "255", 255),
+            ("USMALLINT", "65535", 65535),
+            ("UINTEGER", "4294967295", 4294967295),
+            ("UBIGINT", "18446744073709551615", 2**64 - 1),
+            ("UHUGEINT", "1", 1),
+            ("FLOAT", "1.5", 1.5),
+            ("DOUBLE", "1.5", 1.5),
+            ("DECIMAL(2,1)", "1.5", Decimal("1.5")),
+            ("DECIMAL(38, 10)", "-12.3400000000", Decimal("-12.3400000000")),
+            ("BOOLEAN", "true", True),
+            ("BOOLEAN", "false", False),
+            ("DATE", "2024-01-02", datetime.date(2024, 1, 2)),
+            ("VARCHAR", "abc", "abc"),
+        ],
+    )
+    def test_fetch_converts_duckdb_engine_types(
+        self, cursor, athena_client, type_name, value, expected
+    ):
+        page = self._create_page(athena_client, [("c", type_name)], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        rows = list(cursor.fetchall())
+        assert rows == [(expected,)]
+        assert type(rows[0][0]) is type(expected)
 
     @pytest.mark.parametrize("query", DDL_AND_UTILITY_QUERIES)
     def test_fetch_skips_the_header_row_of_duckdb_engine_utility_query_results(
