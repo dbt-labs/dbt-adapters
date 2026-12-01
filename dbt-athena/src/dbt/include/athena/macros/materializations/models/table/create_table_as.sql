@@ -133,6 +133,11 @@
     {%- endif %}
 
     create table {{ relation }}
+    {%- if is_duckdb_engine and partitioned_by is not none %}
+    {#- The DuckDB engine takes partition columns (or Iceberg partition transforms)
+        in a PARTITIONED BY clause before the WITH clause, without data types #}
+    partitioned by ({{ partitioned_by | join(', ') }})
+    {%- endif %}
     with (
     {%- if is_duckdb_engine %}
       {#- The DuckDB engine names the table type option `type`, has no `is_external`,
@@ -148,7 +153,7 @@
       {{ location_property }}='{{ location }}',
     {%- endif %}
     {%- endif %}
-    {%- if partitioned_by is not none %}
+    {%- if partitioned_by is not none and not is_duckdb_engine %}
       {{ partition_property }}=ARRAY{{ partitioned_by | tojson | replace('\"', '\'') }},
     {%- endif %}
     {%- if bucketed_by is not none %}
