@@ -8,6 +8,14 @@ from mypy_boto3_athena.type_defs import DataCatalogTypeDef
 from dbt.adapters.athena.constants import LOGGER
 
 
+def is_duckdb_engine_version(engine_version: Optional[str]) -> bool:
+    """
+    Whether an Athena engine version, as reported in the EffectiveEngineVersion
+    field of a work group or query execution, is the DuckDB engine.
+    """
+    return engine_version == "DuckDB"
+
+
 def clean_sql_comment(comment: str) -> str:
     split_and_strip = [line.strip() for line in comment.split("\n")]
     return " ".join(line for line in split_and_strip if line)

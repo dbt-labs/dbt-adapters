@@ -1279,6 +1279,28 @@ class TestAthenaAdapter:
         assert not work_group_location_enforced
 
     @mock_aws
+    def test_get_engine_version(self, mock_aws_service):
+        self.adapter.acquire_connection("dummy")
+        mock_aws_service.create_work_group_with_engine_version(
+            ATHENA_WORKGROUP, "Athena engine version 3"
+        )
+        assert self.adapter.get_engine_version() == "Athena engine version 3"
+        assert not self.adapter.is_duckdb_engine()
+
+    @mock_aws
+    def test_get_engine_version_duckdb(self, mock_aws_service):
+        self.adapter.acquire_connection("dummy")
+        mock_aws_service.create_work_group_with_engine_version(ATHENA_WORKGROUP, "DuckDB")
+        assert self.adapter.get_engine_version() == "DuckDB"
+        assert self.adapter.is_duckdb_engine()
+
+    def test_get_engine_version_if_workgroup_check_is_skipped(self):
+        self.config = TestAthenaAdapter._config_from_settings({"skip_workgroup_check": True})
+        self.adapter.acquire_connection("dummy")
+        assert self.adapter.get_engine_version() is None
+        assert not self.adapter.is_duckdb_engine()
+
+    @mock_aws
     def test_get_work_group_output_location_no_location(self, mock_aws_service):
         self.adapter.acquire_connection("dummy")
         mock_aws_service.create_work_group_no_output_location(ATHENA_WORKGROUP)
