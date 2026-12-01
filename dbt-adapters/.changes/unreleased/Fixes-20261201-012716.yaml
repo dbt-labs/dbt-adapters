@@ -1,0 +1,6 @@
+kind: Fixes
+body: Close the connections left open at the end of an invocation concurrently instead of one at a time, so the command no longer takes minutes to return when many threads are used
+time: 2026-12-01T01:27:16.000000+00:00
+custom:
+    Author: weverson-machado-pagaleve
+    Issue: "2370"
