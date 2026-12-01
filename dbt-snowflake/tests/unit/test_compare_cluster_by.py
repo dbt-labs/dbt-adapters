@@ -22,6 +22,7 @@ def _fake_adapter(rows):
     "rows,cluster_by,changed",
     [
         ([{"name": "ORDERS", "cluster_by": "LINEAR(A, B)"}], "a, b", False),
+        ([{"name": "ORDERS", "cluster_by": "LINEAR((a + b))"}], "(a + b)", False),
         ([{"name": "ORDERS", "cluster_by": "LINEAR(A)"}], "b", True),
         (
             [
@@ -32,7 +33,7 @@ def _fake_adapter(rows):
             False,
         ),
     ],
-    ids=["same_key", "changed_key", "like_near_miss_filtered"],
+    ids=["same_key", "parenthesized_key", "changed_key", "like_near_miss_filtered"],
 )
 def test_compare_cluster_by(rows, cluster_by, changed):
     relation = SnowflakeRelation.create(database="my_db", schema="my_schema", identifier="orders")

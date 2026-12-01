@@ -926,21 +926,17 @@ CALL {proc_name}();
             column_names=[name.lower() for name in tables_table.column_names]
         )
 
-        if quoting.identifier:
-            matches = [row for row in tables_table.rows if row.get("name") == relation.identifier]
-        else:
-            identifier_upper = (relation.identifier or "").upper()
-            matches = [
-                row
-                for row in tables_table.rows
-                if (row.get("name") or "").upper() == identifier_upper
-            ]
+        # Snowflake stores an unquoted identifier in upper case
+        name = relation.identifier if quoting.identifier else (relation.identifier or "").upper()
+        matches = [row for row in tables_table.rows if row.get("name") == name]
         if not matches:
             raise DbtRuntimeError(f"Could not find table: {relation}")
 
         live_cluster_by = matches[0].get("cluster_by") or None
+        # SHOW wraps the key dbt rendered in `cluster by (...)` as `LINEAR(...)`; wrap the config to match
+        configured = f"({cluster_by})" if cluster_by else None
         return {
-            "changed": normalize_cluster_by(live_cluster_by) != normalize_cluster_by(cluster_by),
+            "changed": normalize_cluster_by(live_cluster_by) != normalize_cluster_by(configured),
             "live_cluster_by": live_cluster_by,
         }
 
