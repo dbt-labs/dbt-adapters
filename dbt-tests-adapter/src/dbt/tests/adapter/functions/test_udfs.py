@@ -1,3 +1,7 @@
+import os
+import shutil
+from copy import deepcopy
+
 import pytest
 
 from dbt.adapters.events.types import SQLQuery
@@ -275,6 +279,50 @@ class CanFindScalarFunctionRelation(UDFsBasic):
             None,
         )
         assert relation is not None
+
+
+class DeferUsesFunctionInTarget(UDFsBasic):
+    """With --defer, a function that already exists in the target is used instead of the
+    deferred one. This requires list_relations_without_caching to return functions."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "price_model.sql": "select {{ function('price_for_xlarge') }}(100) as price",
+        }
+
+    @pytest.fixture(scope="class")
+    def other_schema(self, unique_schema):
+        return unique_schema + "_other"
+
+    @pytest.fixture(scope="class")
+    def profiles_config_update(self, dbt_profile_target, unique_schema, other_schema):
+        outputs = {"default": dbt_profile_target, "otherschema": deepcopy(dbt_profile_target)}
+        outputs["default"]["schema"] = unique_schema
+        outputs["otherschema"]["schema"] = other_schema
+        return {"test": {"outputs": outputs, "target": "default"}}
+
+    def test_udfs(self, project, other_schema):
+        project.create_test_schema(other_schema)
+
+        # Build the state environment and save its manifest
+        run_dbt(["build"])
+        state_path = os.path.join(project.project_root, "state")
+        os.makedirs(state_path, exist_ok=True)
+        shutil.copyfile(
+            os.path.join(project.project_root, "target", "manifest.json"),
+            os.path.join(state_path, "manifest.json"),
+        )
+
+        # Build only the function in the target, in a separate invocation
+        run_dbt(["build", "-s", "price_for_xlarge", "--target", "otherschema"])
+
+        results = run_dbt(
+            ["run", "-s", "price_model", "--state", "state", "--defer", "--target", "otherschema"]
+        )
+        assert len(results.results) == 1
+        compiled_sql = results.results[0].node.compiled_code
+        assert other_schema.lower() in compiled_sql.lower()
 
 
 class PythonUDFWithPackagesSupported(PythonUDFSupported):

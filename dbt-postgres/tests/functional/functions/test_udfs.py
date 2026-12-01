@@ -7,6 +7,7 @@ from dbt.tests.adapter.functions.test_udfs import (
     PythonUDFNotSupported,
     SqlUDFDefaultArgSupport,
     CanFindScalarFunctionRelation,
+    DeferUsesFunctionInTarget,
 )
 
 
@@ -39,4 +40,8 @@ class TestPostgresDefaultArgsSupportSQLUDFs(SqlUDFDefaultArgSupport):
 
 
 class TestPostgresCanFindScalarFunctionRelation(CanFindScalarFunctionRelation):
+    pass
+
+
+class TestPostgresDeferUsesFunctionInTarget(DeferUsesFunctionInTarget):
     pass
