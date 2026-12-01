@@ -11,7 +11,7 @@
 
 
 {% macro snowflake__process_cluster_by_change(on_cluster_by_change, relation, catalog_relation) %}
-  {%- set cluster_by = catalog_relation.cluster_by -%}
+  {%- set cluster_by = (catalog_relation.cluster_by or '') | trim or none -%}
   {%- set comparison = adapter.compare_cluster_by(relation, cluster_by) -%}
   {% if not comparison['changed'] %}
     {{ return(none) }}
