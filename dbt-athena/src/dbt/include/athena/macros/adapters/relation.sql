@@ -42,10 +42,13 @@
 {% endmacro %}
 
 {% macro set_table_classification(relation) -%}
-  {%- set format = config.get('format', default='parquet') -%}
-  {% call statement('set_table_classification', auto_begin=False) -%}
-    alter table {{ relation.render_hive() }} set tblproperties ('classification' = '{{ format }}')
-  {%- endcall %}
+  {#- The DuckDB engine has no `set tblproperties`, and sets the classification itself -#}
+  {%- if not adapter.is_duckdb_engine() -%}
+    {%- set format = config.get('format', default='parquet') -%}
+    {% call statement('set_table_classification', auto_begin=False) -%}
+      alter table {{ relation.render_hive() }} set tblproperties ('classification' = '{{ format }}')
+    {%- endcall %}
+  {%- endif -%}
 {%- endmacro %}
 
 {% macro make_temp_relation(base_relation, suffix='__dbt_tmp', temp_schema=none) %}
