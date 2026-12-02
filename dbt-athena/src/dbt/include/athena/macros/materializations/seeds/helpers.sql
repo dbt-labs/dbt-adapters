@@ -8,6 +8,26 @@
 {% endmacro %}
 
 {% macro try_cast_timestamp(col) %}
+  {%- if adapter.is_duckdb_engine() -%}
+    {% set date_formats = [
+      '%Y/%m/%d %H:%M:%S',
+      '%d %B %Y %H:%M:%S',
+      '%d/%m/%Y %H:%M:%S',
+      '%d-%m-%Y %H:%M:%S',
+      '%Y/%m/%d %H:%M:%S.%f',
+      '%d %B %Y %H:%M:%S.%f',
+      '%d/%m/%Y %H:%M:%S.%f',
+    ]%}
+
+    coalesce(
+      try_cast({{ col }} as timestamp),
+      try_strptime({{ col }}, [
+        {%- for date_format in date_formats -%}
+          '{{ date_format }}'{%- if not loop.last -%}, {% endif -%}
+        {%- endfor -%}
+      ])
+    ) as {{ col }}
+  {%- else -%}
     {% set date_formats = [
       '%Y-%m-%d %H:%i:%s',
       '%Y/%m/%d %H:%i:%s',
@@ -29,6 +49,7 @@
         {%- if not loop.last -%}, {% endif -%}
       {% endfor %}
     ) as {{ col }}
+  {%- endif -%}
 {% endmacro %}
 
 {% macro create_csv_table_insert(model, agate_table) %}
@@ -57,6 +78,25 @@
                                                  external_location,
                                                  temporary) -%}
 
+  {%- if adapter.is_duckdb_engine() -%}
+    {% do adapter.delete_from_s3(location) %}
+    {% set sql_table %}
+      create table {{ relation }} (
+        {%- for col_name in agate_table.column_names -%}
+          {%- set inferred_type = adapter.convert_type(agate_table, loop.index0) -%}
+          {%- set type = column_override.get(col_name, inferred_type) -%}
+          {%- set type = type if type != "string" else "varchar" -%}
+          {%- set column_name = (col_name | string) %}
+          {{ adapter.quote_seed_column(column_name, quote_seed_column) }} {{ type }} {%- if not loop.last -%}, {% endif -%}
+        {%- endfor %}
+      )
+      with (
+        type='hive',
+        location='{{ location }}',
+        format='parquet'
+      )
+    {% endset %}
+  {%- else -%}
   {% set sql_table %}
     create external table {{ relation.render_hive() }} (
         {%- for col_name in agate_table.column_names -%}
@@ -70,6 +110,7 @@
     location '{{ location }}'
 
   {% endset %}
+  {%- endif -%}
 
   {% call statement('_') -%}
     {{ sql_table }}
@@ -124,8 +165,12 @@
     type='table'
   ) -%}
 
+  {%- set is_duckdb_engine = adapter.is_duckdb_engine() -%}
+
+  {%- if not is_duckdb_engine -%}
   -- drop tmp relation if exists
   {{ drop_relation(tmp_relation) }}
+  {%- endif -%}
 
   {% set sql_tmp_table %}
     create external table {{ tmp_relation.render_hive() }} (
@@ -158,13 +203,19 @@
             {%- if not loop.last -%}, {% endif -%}
         {%- endfor %}
     from
+    {% if is_duckdb_engine -%}
+        read_csv('{{ tmp_s3_location.rstrip("/") }}/{{ tmp_relation.identifier }}.csv', header = true, all_varchar = true)
+    {%- else %}
         {{ tmp_relation }}
+    {%- endif %}
   {% endset %}
 
+  {%- if not is_duckdb_engine -%}
   -- create tmp table
   {% call statement('_') -%}
     {{ sql_tmp_table }}
   {%- endcall -%}
+  {%- endif -%}
 
   -- create target table from tmp table
   {% set sql_table = create_table_as(false, relation, sql)  %}
@@ -172,8 +223,10 @@
     {{ sql_table }}
   {%- endcall %}
 
+  {%- if not is_duckdb_engine -%}
   -- drop tmp table
   {{ drop_relation(tmp_relation) }}
+  {%- endif -%}
 
   -- delete csv file from s3
   {% do adapter.delete_from_s3(tmp_s3_location) %}
