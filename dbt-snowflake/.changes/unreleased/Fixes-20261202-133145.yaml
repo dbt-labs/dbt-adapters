@@ -3,4 +3,4 @@ body: Fetch a query's result again when downloading a result chunk fails partway
 time: 2026-12-02T13:31:45.597490+05:30
 custom:
     Author: tauhid621
-    Issue: ""
+    Issue: "2377"
