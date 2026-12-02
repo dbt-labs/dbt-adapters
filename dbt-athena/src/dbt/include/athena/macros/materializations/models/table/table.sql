@@ -110,6 +110,31 @@
           {{ query_result }}
         {% endcall %}
       {%- endif -%}
+    {%- elif adapter.is_duckdb_engine() -%}
+      -- The DuckDB engine can't rename tables, so instead of renaming the new table into
+      -- place, an existing Iceberg table is swapped with the new table in the Glue catalog.
+      -- Anything else (a view or a Hive table) can't be swapped, and is dropped first.
+      {%- set old_relation_table_type = adapter.get_glue_table_type(old_relation).value -%}
+      {%- if old_relation_table_type == 'iceberg_table' -%}
+        {%- if old_tmp_relation is not none -%}
+          {%- do drop_relation(old_tmp_relation) -%}
+        {%- endif -%}
+        {%- set query_result = safe_create_table_as(False, tmp_relation, compiled_code, language, force_batch) -%}
+        {%- if language == 'python' -%}
+          {% call statement('create_table', language=language) %}
+            {{ query_result }}
+          {% endcall %}
+        {%- endif -%}
+        {%- do adapter.swap_iceberg_table(tmp_relation, target_relation) -%}
+      {%- else -%}
+        {%- do drop_relation(old_relation) -%}
+        {%- set query_result = safe_create_table_as(False, target_relation, compiled_code, language, force_batch) -%}
+        {%- if language == 'python' -%}
+          {% call statement('create_table', language=language) %}
+            {{ query_result }}
+          {% endcall %}
+        {%- endif -%}
+      {%- endif -%}
     {%- else -%}
       {%- if old_relation.is_view -%}
         {%- set query_result = safe_create_table_as(False, tmp_relation, compiled_code, language, force_batch) -%}
