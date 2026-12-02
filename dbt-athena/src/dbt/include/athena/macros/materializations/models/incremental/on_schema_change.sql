@@ -68,9 +68,15 @@
   {%- set new_ddl_data_type = ddl_data_type(new_column_type, table_type) -%}
 
   {#- do alter_relation_add_columns(relation, [ tmp_column ], table_type) -#}
-  {%- set add_column_query -%}
-    alter {{ relation.type }} {{ relation.render_pure() }} add columns(`{{ tmp_column | replace('`', '``') }}` {{ new_ddl_data_type }});
-  {%- endset -%}
+  {%- if adapter.is_duckdb_engine() -%}
+    {%- set add_column_query -%}
+      alter table {{ relation }} add column {{ adapter.quote(tmp_column) }} {{ new_column_type }}
+    {%- endset -%}
+  {%- else -%}
+    {%- set add_column_query -%}
+      alter {{ relation.type }} {{ relation.render_pure() }} add columns(`{{ tmp_column | replace('`', '``') }}` {{ new_ddl_data_type }});
+    {%- endset -%}
+  {%- endif -%}
   {%- do run_query(add_column_query) -%}
 
   {%- set update_query -%}
@@ -79,9 +85,15 @@
   {%- do run_query(update_query) -%}
 
   {#- do alter_relation_drop_columns(relation, [ column_name ]) -#}
-  {%- set drop_column_query -%}
-    alter {{ relation.type }} {{ relation.render_pure() }} drop column `{{ column_name | replace('`', '``') }}`;
-  {%- endset -%}
+  {%- if adapter.is_duckdb_engine() -%}
+    {%- set drop_column_query -%}
+      alter table {{ relation }} drop column {{ adapter.quote(column_name) }}
+    {%- endset -%}
+  {%- else -%}
+    {%- set drop_column_query -%}
+      alter {{ relation.type }} {{ relation.render_pure() }} drop column `{{ column_name | replace('`', '``') }}`;
+    {%- endset -%}
+  {%- endif -%}
   {%- do run_query(drop_column_query) -%}
 
   {%- do alter_relation_rename_column(relation, tmp_column, column_name, new_column_type, table_type) -%}
