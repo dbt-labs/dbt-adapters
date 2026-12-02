@@ -1,0 +1,6 @@
+kind: Features
+body: 'Support the Athena DuckDB engine. The engine is detected from the work group, or from a probe query when skip_workgroup_check is set; the probe can be turned off with the new skip_engine_version_probe setting. Adapter responses now include the query ID.'
+time: 2026-12-02T17:36:33.261664+01:00
+custom:
+    Author: iconara
+    Issue: "2381"
