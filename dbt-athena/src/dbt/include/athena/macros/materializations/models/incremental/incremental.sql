@@ -70,6 +70,7 @@
     should_full_refresh()
     and table_type == 'iceberg'
     and ('unique' not in s3_data_naming or external_location is not none)
+    and not (adapter.is_duckdb_engine() and adapter.get_glue_table_type(existing_relation).value != 'iceberg_table')
   ) -%}
     -- create a new tmp_relation that has its s3 path set to the target location path
     -- except with a unique UUID
@@ -97,6 +98,9 @@
       {% endcall %}
     {%- endif -%}
 
+    {%- if adapter.is_duckdb_engine() -%}
+      {%- do adapter.swap_iceberg_table(tmp_relation, target_relation) -%}
+    {%- else -%}
     -- create a backup relation
     {%- set relation_bkp = make_temp_relation(target_relation, '__bkp') -%}
 
@@ -112,6 +116,7 @@
     {%- do rename_relation(tmp_relation, target_relation) -%}
     -- drop the backup_relation
     {%- do drop_relation(relation_bkp) -%}
+    {%- endif -%}
 
     {% set build_sql = "select '" ~ query_result ~ "'" -%}
 
