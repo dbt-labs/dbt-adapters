@@ -125,6 +125,12 @@ _CONNECTOR_4_HTTP_ERRORS = (
     "BindUploadError",
 )
 
+# Connector 5.x does not retry a result-chunk download whose connection drops partway through
+# (4.x does; snowflakedb/drivers#1370). The fetch then fails with this text, as a bare Exception
+# or inside InterfaceError 252005 "Failed to convert rows". The connector's other chunk errors
+# (decode, decompress, too large) are deterministic, so fetching again would not help them.
+_CHUNK_DOWNLOAD_COMMUNICATION_ERROR = "Failed to communicate with Snowflake to get chunk data"
+
 
 # The statements dbt issues, with snowflake_fail_on_unexpected_existing_relation enabled, for an
 # incremental model or snapshot whose table is not in the relation cache: a CTAS without OR
@@ -789,6 +795,20 @@ class SnowflakeConnectionManager(SQLConnectionManager):
         # snowflake-connector-python are not pickleable, so we need
         # to replace them with sane timezones.
         return super().process_results(column_names, cls._fix_rows(rows))
+
+    @classmethod
+    def get_result_from_cursor(cls, cursor: Any, limit: Optional[int]) -> "agate.Table":
+        try:
+            return super().get_result_from_cursor(cursor, limit)
+        except Exception as e:
+            sfqid = getattr(cursor, "sfqid", None)
+            if not sfqid or _CHUNK_DOWNLOAD_COMMUNICATION_ERROR not in str(e):
+                raise
+            # The query succeeded; only downloading its result failed. query_result() loads the
+            # stored result onto the cursor again, without re-running the query. Try once.
+            logger.debug(f"Downloading the result of query {sfqid} failed, fetching it again: {e}")
+            cursor.query_result(sfqid)
+            return super().get_result_from_cursor(cursor, limit)
 
     def execute(
         self, sql: str, auto_begin: bool = False, fetch: bool = False, limit: Optional[int] = None
