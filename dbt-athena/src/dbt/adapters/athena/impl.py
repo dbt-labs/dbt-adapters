@@ -1105,6 +1105,92 @@ class AthenaAdapter(SQLAdapter):
         )
 
     @available
+    def swap_iceberg_table(
+        self, src_relation: AthenaRelation, target_relation: AthenaRelation
+    ) -> None:
+        """
+        Replace an Iceberg table with another Iceberg table by pointing the target's Glue
+        table at the source's metadata, then removing the source's Glue table and the
+        target's old data.
+
+        This is used on engines that can't rename Iceberg tables, like the DuckDB engine.
+        The Glue update is a regular Iceberg catalog commit: it records the previous
+        metadata location and is conditional on the target's Glue table version, so a
+        concurrent commit to the target makes it fail instead of being overwritten.
+        """
+        conn = self.connections.get_thread_connection()
+        creds = conn.credentials
+        client = conn.handle
+
+        src_catalog_id = get_catalog_id(self._get_data_catalog(src_relation.database))  # type: ignore
+        target_catalog_id = get_catalog_id(
+            self._get_data_catalog(target_relation.database)  # type: ignore
+        )
+
+        with boto3_client_lock:
+            glue_client = client.session.client(
+                "glue",
+                region_name=client.region_name,
+                config=get_boto3_config(num_retries=creds.effective_num_retries),
+            )
+
+        src_table = glue_client.get_table(
+            CatalogId=src_catalog_id,
+            DatabaseName=src_relation.schema,
+            Name=src_relation.identifier,
+        )["Table"]
+        target_table = glue_client.get_table(
+            CatalogId=target_catalog_id,
+            DatabaseName=target_relation.schema,
+            Name=target_relation.identifier,
+        )["Table"]
+
+        for relation, table in ((src_relation, src_table), (target_relation, target_table)):
+            if table.get("Parameters", {}).get("table_type", "").lower() != "iceberg":
+                raise DbtRuntimeError(f"{relation.render()} is not an Iceberg table")
+
+        old_location = target_table.get("StorageDescriptor", {}).get("Location")
+        new_location = src_table.get("StorageDescriptor", {}).get("Location")
+
+        parameters = dict(src_table["Parameters"])
+        parameters.pop("previous_metadata_location", None)
+        target_metadata_location = target_table["Parameters"].get("metadata_location")
+        if target_metadata_location:
+            parameters["previous_metadata_location"] = target_metadata_location
+
+        table_input: TableInputTypeDef = {
+            "Name": target_relation.identifier,
+            "StorageDescriptor": src_table["StorageDescriptor"],
+            "PartitionKeys": src_table.get("PartitionKeys", []),
+            "TableType": src_table["TableType"],
+            "Parameters": parameters,
+            "Description": target_table.get("Description", ""),
+        }
+        update_args: Dict[str, Any] = {}
+        if "VersionId" in target_table:
+            update_args["VersionId"] = target_table["VersionId"]
+        glue_client.update_table(
+            CatalogId=target_catalog_id,
+            DatabaseName=target_relation.schema,
+            TableInput=table_input,
+            **update_args,
+        )
+        LOGGER.debug(
+            f"Iceberg table {target_relation.render()} swapped with the content of "
+            f"{src_relation.render()}"
+        )
+
+        # the source table's data now belongs to the target table, only remove its Glue table
+        glue_client.delete_table(
+            CatalogId=src_catalog_id,
+            DatabaseName=src_relation.schema,
+            Name=src_relation.identifier,
+        )
+
+        if old_location and new_location and old_location.rstrip("/") != new_location.rstrip("/"):
+            self.delete_from_s3(old_location)
+
+    @available
     def swap_table(self, src_relation: AthenaRelation, target_relation: AthenaRelation) -> None:
         conn = self.connections.get_thread_connection()
         creds = conn.credentials
