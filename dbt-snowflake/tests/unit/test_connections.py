@@ -818,3 +818,96 @@ class TestAddQueryBindings:
         ts = datetime.datetime(2024, 1, 2, 3, 4, 5)
         sent = self._bindings_sent(iter([1, 2.5, "a", None, ts]))
         assert sent == (1, 2.5, "a", None, ts)
+
+
+class TestGetResultFromCursorRefetch:
+    """Connector 5.x does not retry a result-chunk download that drops partway through
+    (snowflakedb/drivers#1370), so dbt loads the stored result again by query id, once."""
+
+    CHUNK_ERROR = (
+        "[Snowflake Exception] error getting next batch from stream: External error: "
+        "Failed to communicate with Snowflake to get chunk data, error code: 22"
+    )
+    ROWS = [(1, "a"), (2, "b")]
+
+    def _cursor(self, fetch_results, sfqid="01-query"):
+        cursor = Mock()
+        cursor.sfqid = sfqid
+        cursor.description = [("ID",), ("S",)]
+        cursor.fetchall.side_effect = fetch_results
+        cursor.fetchmany.side_effect = fetch_results
+        return cursor
+
+    def _get_result(self, cursor, limit=None):
+        return connections.SnowflakeConnectionManager.get_result_from_cursor(cursor, limit)
+
+    def test_no_refetch_when_fetch_succeeds(self):
+        cursor = self._cursor([self.ROWS])
+        table = self._get_result(cursor)
+        cursor.query_result.assert_not_called()
+        assert [tuple(row) for row in table.rows] == self.ROWS
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # raised by fetchone() and iteration
+            Exception(CHUNK_ERROR),
+            # raised by fetchall() and fetchmany()
+            snowflake.connector.errors.InterfaceError(
+                msg=f"Failed to convert rows, cause: {CHUNK_ERROR}", errno=252005
+            ),
+        ],
+        ids=["bare_exception", "interface_error_252005"],
+    )
+    def test_refetches_after_chunk_download_error(self, error):
+        cursor = self._cursor([error, self.ROWS])
+        table = self._get_result(cursor)
+        cursor.query_result.assert_called_once_with("01-query")
+        assert cursor.fetchall.call_count == 2
+        assert list(table.column_names) == ["ID", "S"]
+        assert [tuple(row) for row in table.rows] == self.ROWS
+
+    def test_refetch_keeps_the_limit(self):
+        cursor = self._cursor([Exception(self.CHUNK_ERROR), self.ROWS[:1]])
+        table = self._get_result(cursor, limit=1)
+        cursor.query_result.assert_called_once_with("01-query")
+        assert cursor.fetchmany.call_args_list == [call(1), call(1)]
+        assert [tuple(row) for row in table.rows] == self.ROWS[:1]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            snowflake.connector.errors.InterfaceError(
+                msg="Failed to convert rows, cause: year 10000 is out of range", errno=252005
+            ),
+            Exception(
+                "[Snowflake Exception] error getting next batch from stream: External error: "
+                "Failed to decompress gzip chunk data, error code: 22"
+            ),
+            DatabaseError("000604 (57014): SQL execution canceled"),
+        ],
+        ids=["conversion_error", "decompress_error", "canceled"],
+    )
+    def test_other_errors_are_raised_without_refetch(self, error):
+        cursor = self._cursor([error, self.ROWS])
+        with pytest.raises(type(error)) as exc_info:
+            self._get_result(cursor)
+        assert exc_info.value is error
+        cursor.query_result.assert_not_called()
+
+    def test_no_refetch_without_query_id(self):
+        error = Exception(self.CHUNK_ERROR)
+        cursor = self._cursor([error, self.ROWS], sfqid=None)
+        with pytest.raises(Exception) as exc_info:
+            self._get_result(cursor)
+        assert exc_info.value is error
+        cursor.query_result.assert_not_called()
+
+    def test_refetches_only_once(self):
+        second = Exception(self.CHUNK_ERROR)
+        cursor = self._cursor([Exception(self.CHUNK_ERROR), second, self.ROWS])
+        with pytest.raises(Exception) as exc_info:
+            self._get_result(cursor)
+        assert exc_info.value is second
+        cursor.query_result.assert_called_once_with("01-query")
+        assert cursor.fetchall.call_count == 2
