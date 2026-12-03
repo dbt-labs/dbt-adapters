@@ -87,7 +87,7 @@
 
     -- if the existing tmp_relation exists, drop it
     {%- if tmp_relation is not none -%}
-      {{ drop_relation(tmp_relation) }}
+      {{ drop_leftover_relation(tmp_relation, target_relation) }}
     {%- endif -%}
 
     -- create the full refresh version of the incremental iceberg table
@@ -134,7 +134,7 @@
   -- Insert Overwrite Strategy --
   {% elif strategy in ("insert_overwrite") %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_leftover_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
@@ -152,7 +152,7 @@
   -- Append Strategy --
   {% elif strategy == 'append' %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_leftover_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
@@ -192,7 +192,7 @@
       {% endif %}
     {% endif %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_leftover_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
