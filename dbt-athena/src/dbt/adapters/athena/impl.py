@@ -1181,14 +1181,54 @@ class AthenaAdapter(SQLAdapter):
         )
 
         # the source table's data now belongs to the target table, only remove its Glue table
-        glue_client.delete_table(
-            CatalogId=src_catalog_id,
-            DatabaseName=src_relation.schema,
-            Name=src_relation.identifier,
-        )
+        try:
+            glue_client.delete_table(
+                CatalogId=src_catalog_id,
+                DatabaseName=src_relation.schema,
+                Name=src_relation.identifier,
+            )
+        except Exception as e:
+            raise DbtRuntimeError(
+                f"{target_relation.render()} was swapped with {src_relation.render()}, but "
+                f"removing {src_relation.render()} from the Glue catalog failed. It now shares "
+                f"its data with {target_relation.render()}: remove it from the Glue catalog "
+                f"only, without deleting its data. Error: {e}"
+            ) from e
 
-        if old_location and new_location and old_location.rstrip("/") != new_location.rstrip("/"):
+        if (
+            old_location
+            and new_location
+            and not self._s3_locations_overlap(old_location, new_location)
+        ):
             self.delete_from_s3(old_location)
+
+    @staticmethod
+    def _s3_locations_overlap(location: str, other_location: str) -> bool:
+        location = location.rstrip("/") + "/"
+        other_location = other_location.rstrip("/") + "/"
+        return location.startswith(other_location) or other_location.startswith(location)
+
+    @available
+    def shares_data_with(self, relation: AthenaRelation, other_relation: AthenaRelation) -> bool:
+        """
+        Whether the data of a relation overlaps the data of another relation in S3, so that
+        deleting the data of one deletes data of the other.
+        """
+        table_response = self.get_glue_table(relation)
+        other_table_response = self.get_glue_table(other_relation)
+        if not table_response or not other_table_response:
+            return False
+
+        def locations(table: TableTypeDef) -> List[str]:
+            location = table.get("StorageDescriptor", {}).get("Location")
+            metadata_location = table.get("Parameters", {}).get("metadata_location")
+            return [loc for loc in (location, metadata_location) if loc]
+
+        return any(
+            self._s3_locations_overlap(location, other_location)
+            for location in locations(table_response["Table"])
+            for other_location in locations(other_table_response["Table"])
+        )
 
     @available
     def swap_table(self, src_relation: AthenaRelation, target_relation: AthenaRelation) -> None:
