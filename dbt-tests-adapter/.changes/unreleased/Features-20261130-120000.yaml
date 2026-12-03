@@ -1,0 +1,6 @@
+kind: Features
+body: Add base test class that checks `--defer` uses a function that already exists in the target
+time: 2026-11-30T12:00:00.000000+05:30
+custom:
+    Author: itsnamangoyal
+    Issue: "15301"
