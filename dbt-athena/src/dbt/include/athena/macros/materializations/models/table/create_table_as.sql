@@ -125,8 +125,8 @@
       {%- endif -%}
       {%- if not is_s3_tables and materialized == 'table' and ( 'unique' not in s3_data_naming or external_location is not none) -%}
         {%- set error_unique_location_iceberg -%}
-          You need to have an unique table location when creating Iceberg table since we use the RENAME feature
-          to have near-zero downtime.
+          You need to have an unique table location when creating Iceberg tables, since a new table is
+          built next to the existing one and then put in its place, to have near-zero downtime.
         {%- endset -%}
         {% do exceptions.raise_compiler_error(error_unique_location_iceberg) %}
       {%- endif -%}
