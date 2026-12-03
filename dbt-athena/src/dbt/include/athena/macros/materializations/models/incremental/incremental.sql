@@ -3,6 +3,9 @@
   {% set is_microbatch = raw_strategy == 'microbatch' %}
   {% set table_type = resolve_table_type() %}
   {% set model_language = model['language'] %}
+  {%- if model_language == 'python' and adapter.is_duckdb_engine() -%}
+    {% do exceptions.raise_compiler_error('Python models are not supported on the Athena DuckDB engine yet.') %}
+  {%- endif -%}
   {% set strategy = validate_get_incremental_strategy(raw_strategy, table_type) %}
   {% set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') %}
   {% set versions_to_keep = config.get('versions_to_keep', 1) | as_number %}

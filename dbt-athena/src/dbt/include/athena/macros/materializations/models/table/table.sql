@@ -2,6 +2,9 @@
 {% materialization table, adapter='athena', supported_languages=['sql', 'python'] -%}
   {%- set identifier = model['alias'] -%}
   {%- set language = model['language'] -%}
+  {%- if language == 'python' and adapter.is_duckdb_engine() -%}
+    {% do exceptions.raise_compiler_error('Python models are not supported on the Athena DuckDB engine yet.') %}
+  {%- endif -%}
 
   {%- set lf_tags_config = config.get('lf_tags_config') -%}
   {%- set lf_grants = config.get('lf_grants') -%}
