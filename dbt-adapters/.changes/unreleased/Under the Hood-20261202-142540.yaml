@@ -1,0 +1,6 @@
+kind: Under the Hood
+body: Add a `get_function_javascript_options` dispatch hook to the aggregate function signature
+time: 2026-12-02T14:25:40.780108+01:00
+custom:
+    Author: wouter
+    Issue: "2378"

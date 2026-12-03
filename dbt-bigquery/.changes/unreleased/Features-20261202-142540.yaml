@@ -1,0 +1,6 @@
+kind: Features
+body: Support `external_libraries` on JavaScript functions to load libraries from Cloud Storage via `OPTIONS(library=[...])`
+time: 2026-12-02T14:25:40.768154+01:00
+custom:
+    Author: wouter
+    Issue: "2378"
