@@ -19,6 +19,15 @@
   {%- do adapter.delete_from_glue_catalog(relation) -%}
 {% endmacro %}
 
+{% macro drop_leftover_relation(relation, target_relation) -%}
+  {%- if adapter.shares_data_with(relation, target_relation) -%}
+    {%- do log('Leftover ' ~ relation ~ ' shares its data with ' ~ target_relation ~ ', removing it from the Glue catalog only') -%}
+    {%- do adapter.delete_from_glue_catalog(relation) -%}
+  {%- else -%}
+    {%- do drop_relation(relation) -%}
+  {%- endif -%}
+{% endmacro %}
+
 {% macro drop_relation_s3_tables(relation) -%}
   {# S3 Tables manages its own storage, so we must NOT clean up S3 directly.
      A SQL `DROP TABLE` can't target a federated sub-catalog either (Athena's
