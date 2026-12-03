@@ -77,7 +77,8 @@ def test_ellipsis_comment(max_len, expected):
     "engine_version,expected",
     [
         ("DuckDB", True),
-        ("duckdb", True),
+        ("duckdb", False),
+        ("DuckDB engine version 1", False),
         ("Athena engine version 3", False),
         ("AUTO", False),
         ("", False),

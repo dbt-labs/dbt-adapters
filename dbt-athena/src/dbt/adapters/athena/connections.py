@@ -86,6 +86,7 @@ class AthenaCredentials(Credentials):
     endpoint_url: Optional[str] = None
     work_group: Optional[str] = None
     skip_workgroup_check: bool = False
+    skip_engine_version_probe: bool = False
     aws_profile_name: Optional[str] = None
     aws_access_key_id: Optional[str] = None
     aws_secret_access_key: Optional[str] = None
@@ -159,6 +160,7 @@ class AthenaCredentials(Credentials):
             "schema",
             "seed_s3_upload_args",
             "skip_workgroup_check",
+            "skip_engine_version_probe",
             "spark_work_group",
             "work_group",
         )
@@ -380,6 +382,10 @@ class AthenaCursor:
             return self._result_set.column_info
         else:
             return None
+
+    @property
+    def query_id(self) -> Optional[str]:
+        return self._query_execution_id
 
     @property
     def rowcount(self) -> int:
@@ -778,6 +784,7 @@ class AthenaConnectionManager(SQLConnectionManager):
             rows_affected=rowcount,
             code=code,
             data_scanned_in_bytes=data_scanned_in_bytes,
+            query_id=cursor.query_id,
         )
 
     @staticmethod
