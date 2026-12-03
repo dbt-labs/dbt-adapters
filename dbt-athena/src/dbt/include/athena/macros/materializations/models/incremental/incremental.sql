@@ -72,6 +72,14 @@
     and ('unique' not in s3_data_naming or external_location is not none)
     and not (adapter.is_duckdb_engine() and adapter.get_glue_table_type(existing_relation).value != 'iceberg_table')
   ) -%}
+    {%- if adapter.is_duckdb_engine() and ('unique' not in s3_data_naming or config.get('external_location') is not none) -%}
+      {%- set error_shared_location_duckdb -%}
+        Full refresh of an incremental Iceberg model whose new table would be written to the
+        location of the existing table is not supported on the DuckDB engine. Use an
+        s3_data_naming that ends in unique, such as schema_table_unique, and no external_location.
+      {%- endset -%}
+      {% do exceptions.raise_compiler_error(error_shared_location_duckdb) %}
+    {%- endif -%}
     -- create a new tmp_relation that has its s3 path set to the target location path
     -- except with a unique UUID
     -- this allows for once the fully refreshed `tmp_relation` is completed, the `rename_relation()`
