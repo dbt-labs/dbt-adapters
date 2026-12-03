@@ -2,6 +2,9 @@
 {% materialization table, adapter='athena', supported_languages=['sql', 'python'] -%}
   {%- set identifier = model['alias'] -%}
   {%- set language = model['language'] -%}
+  {%- if language == 'python' and adapter.is_duckdb_engine() -%}
+    {% do exceptions.raise_compiler_error('Python models are not supported on the Athena DuckDB engine yet.') %}
+  {%- endif -%}
 
   {%- set lf_tags_config = config.get('lf_tags_config') -%}
   {%- set lf_grants = config.get('lf_grants') -%}
@@ -110,6 +113,32 @@
           {{ query_result }}
         {% endcall %}
       {%- endif -%}
+    {%- elif adapter.is_duckdb_engine() -%}
+      -- The DuckDB engine can't rename tables, so instead of renaming the new table into
+      -- place, an existing Iceberg table is swapped with the new table in the Glue catalog.
+      -- Anything else (a view or a Hive table) can't be swapped, and is dropped first.
+      {%- set old_relation_table_type = get_existing_glue_table_type(old_relation) -%}
+      {%- if old_relation_table_type == 'iceberg_table' -%}
+        {%- if old_tmp_relation is not none -%}
+          {%- do drop_leftover_relation(old_tmp_relation, target_relation) -%}
+        {%- endif -%}
+        {%- set query_result = safe_create_table_as(False, tmp_relation, compiled_code, language, force_batch) -%}
+        {%- if language == 'python' -%}
+          {% call statement('create_table', language=language) %}
+            {{ query_result }}
+          {% endcall %}
+        {%- endif -%}
+        {%- do adapter.swap_iceberg_table(tmp_relation, target_relation) -%}
+        {%- do adapter.expire_glue_table_versions(target_relation, versions_to_keep, False) -%}
+      {%- else -%}
+        {%- do drop_relation(old_relation) -%}
+        {%- set query_result = safe_create_table_as(False, target_relation, compiled_code, language, force_batch) -%}
+        {%- if language == 'python' -%}
+          {% call statement('create_table', language=language) %}
+            {{ query_result }}
+          {% endcall %}
+        {%- endif -%}
+      {%- endif -%}
     {%- else -%}
       {%- if old_relation.is_view -%}
         {%- set query_result = safe_create_table_as(False, tmp_relation, compiled_code, language, force_batch) -%}
@@ -124,7 +153,7 @@
       {%- else -%}
         -- delete old tmp iceberg table if it exists
         {%- if old_tmp_relation is not none -%}
-          {%- do drop_relation(old_tmp_relation) -%}
+          {%- do drop_leftover_relation(old_tmp_relation, target_relation) -%}
         {%- endif -%}
 
         -- If we have this, it means that at least the first renaming occurred but there was an issue

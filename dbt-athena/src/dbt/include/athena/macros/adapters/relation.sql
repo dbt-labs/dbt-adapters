@@ -19,6 +19,23 @@
   {%- do adapter.delete_from_glue_catalog(relation) -%}
 {% endmacro %}
 
+{% macro get_existing_glue_table_type(relation) -%}
+  {%- set table_type = adapter.get_glue_table_type(relation) -%}
+  {%- if table_type is none -%}
+    {% do exceptions.raise_compiler_error(relation ~ ' was not found in the Glue catalog. It may have been dropped while dbt was running.') %}
+  {%- endif -%}
+  {{ return(table_type.value) }}
+{%- endmacro %}
+
+{% macro drop_leftover_relation(relation, target_relation) -%}
+  {%- if adapter.shares_data_with(relation, target_relation) -%}
+    {%- do log('Leftover ' ~ relation ~ ' shares its data with ' ~ target_relation ~ ', removing it from the Glue catalog only') -%}
+    {%- do adapter.delete_from_glue_catalog(relation) -%}
+  {%- else -%}
+    {%- do drop_relation(relation) -%}
+  {%- endif -%}
+{% endmacro %}
+
 {% macro drop_relation_s3_tables(relation) -%}
   {# S3 Tables manages its own storage, so we must NOT clean up S3 directly.
      A SQL `DROP TABLE` can't target a federated sub-catalog either (Athena's
@@ -42,10 +59,13 @@
 {% endmacro %}
 
 {% macro set_table_classification(relation) -%}
-  {%- set format = config.get('format', default='parquet') -%}
-  {% call statement('set_table_classification', auto_begin=False) -%}
-    alter table {{ relation.render_hive() }} set tblproperties ('classification' = '{{ format }}')
-  {%- endcall %}
+  {#- The DuckDB engine has no `set tblproperties`, and sets the classification itself -#}
+  {%- if not adapter.is_duckdb_engine() -%}
+    {%- set format = config.get('format', default='parquet') -%}
+    {% call statement('set_table_classification', auto_begin=False) -%}
+      alter table {{ relation.render_hive() }} set tblproperties ('classification' = '{{ format }}')
+    {%- endcall %}
+  {%- endif -%}
 {%- endmacro %}
 
 {% macro make_temp_relation(base_relation, suffix='__dbt_tmp', temp_schema=none) %}

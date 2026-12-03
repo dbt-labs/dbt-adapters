@@ -3,6 +3,8 @@ import decimal
 from datetime import date, timedelta
 from multiprocessing import get_context
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +21,7 @@ from mypy_boto3_glue.client import GlueClient
 from dbt.adapters.athena import AthenaAdapter
 from dbt.adapters.athena import Plugin as AthenaPlugin
 from dbt.adapters.athena.column import AthenaColumn
+from dbt.adapters.athena.connections import AthenaAdapterResponse
 from dbt.adapters.athena.exceptions import S3LocationException
 from dbt.adapters.athena.relation import AthenaRelation, TableType
 from dbt.adapters.athena.utils import AthenaCatalogType
@@ -1065,6 +1068,288 @@ class TestAthenaAdapter:
             == f"s3://{BUCKET}/tables/{source_table}"
         )
 
+    def _iceberg_swap_relations(self, mock_aws_service, target_create=None):
+        mock_aws_service.create_data_catalog()
+        mock_aws_service.create_database()
+        self.adapter.acquire_connection("dummy")
+        mock_aws_service.create_iceberg_table("source_table")
+        (target_create or mock_aws_service.create_iceberg_table)("target_table")
+        s3 = boto3.client("s3", region_name=AWS_REGION)
+        s3.create_bucket(
+            Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": AWS_REGION}
+        )
+        for table_name in ("source_table", "target_table"):
+            s3.put_object(Body=b"{}", Bucket=BUCKET, Key=f"tables/data/{table_name}/data.parquet")
+        source_relation = self.adapter.Relation.create(
+            database=DATA_CATALOG_NAME, schema=DATABASE_NAME, identifier="source_table"
+        )
+        target_relation = self.adapter.Relation.create(
+            database=DATA_CATALOG_NAME, schema=DATABASE_NAME, identifier="target_table"
+        )
+        return source_relation, target_relation
+
+    def _iceberg_tables_at(self, mock_aws_service, locations):
+        mock_aws_service.create_data_catalog()
+        mock_aws_service.create_database()
+        self.adapter.acquire_connection("dummy")
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        s3 = boto3.client("s3", region_name=AWS_REGION)
+        s3.create_bucket(
+            Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": AWS_REGION}
+        )
+        relations = []
+        for table_name, prefix in locations.items():
+            location = f"s3://{BUCKET}/{prefix}"
+            glue.create_table(
+                DatabaseName=DATABASE_NAME,
+                TableInput={
+                    "Name": table_name,
+                    "StorageDescriptor": {
+                        "Columns": [{"Name": "id", "Type": "string"}],
+                        "Location": location,
+                    },
+                    "TableType": "EXTERNAL_TABLE",
+                    "Parameters": {
+                        "metadata_location": f"{location}/metadata/00001.metadata.json",
+                        "table_type": "ICEBERG",
+                    },
+                },
+            )
+            s3.put_object(Body=b"{}", Bucket=BUCKET, Key=f"{prefix}/data/{table_name}.parquet")
+            relations.append(
+                self.adapter.Relation.create(
+                    database=DATA_CATALOG_NAME, schema=DATABASE_NAME, identifier=table_name
+                )
+            )
+        return relations
+
+    @staticmethod
+    def _s3_keys():
+        s3 = boto3.client("s3", region_name=AWS_REGION)
+        return [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])]
+
+    @staticmethod
+    def _failing_api_call(operation_name, error_code):
+        make_api_call = botocore.client.BaseClient._make_api_call
+
+        def api_call(client, operation, kwargs):
+            if operation == operation_name:
+                raise botocore.exceptions.ClientError(
+                    {"Error": {"Code": error_code, "Message": "injected"}}, operation
+                )
+            return make_api_call(client, operation, kwargs)
+
+        return patch.object(botocore.client.BaseClient, "_make_api_call", api_call)
+
+    @mock_aws
+    def test_swap_iceberg_table_keeps_the_new_data_when_it_is_nested_in_the_old_location(
+        self, mock_aws_service
+    ):
+        source_relation, target_relation = self._iceberg_tables_at(
+            mock_aws_service,
+            {"source_table": "tables/target_table/abc123", "target_table": "tables/target_table"},
+        )
+        self.adapter.swap_iceberg_table(source_relation, target_relation)
+        assert self._s3_keys() == [
+            "tables/target_table/abc123/data/source_table.parquet",
+            "tables/target_table/data/target_table.parquet",
+        ]
+
+    @mock_aws
+    def test_swap_iceberg_table_keeps_the_data_when_the_locations_are_the_same(
+        self, mock_aws_service
+    ):
+        source_relation, target_relation = self._iceberg_tables_at(
+            mock_aws_service,
+            {"source_table": "tables/target_table/", "target_table": "tables/target_table"},
+        )
+        self.adapter.swap_iceberg_table(source_relation, target_relation)
+        assert len(self._s3_keys()) == 2
+
+    @mock_aws
+    def test_swap_iceberg_table_deletes_the_old_data_of_a_sibling_location(self, mock_aws_service):
+        source_relation, target_relation = self._iceberg_tables_at(
+            mock_aws_service,
+            {"source_table": "tables/target_table_v2", "target_table": "tables/target_table"},
+        )
+        self.adapter.swap_iceberg_table(source_relation, target_relation)
+        assert self._s3_keys() == ["tables/target_table_v2/data/source_table.parquet"]
+
+    @mock_aws
+    def test_swap_iceberg_table_explains_a_failure_to_remove_the_source_table(
+        self, mock_aws_service
+    ):
+        source_relation, target_relation = self._iceberg_tables_at(
+            mock_aws_service,
+            {"source_table": "tables/target_table/abc123", "target_table": "tables/target_table"},
+        )
+        with self._failing_api_call("DeleteTable", "AccessDeniedException"):
+            with pytest.raises(DbtRuntimeError, match="shares its data with"):
+                self.adapter.swap_iceberg_table(source_relation, target_relation)
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        target_table = glue.get_table(DatabaseName=DATABASE_NAME, Name="target_table")["Table"]
+        assert target_table["StorageDescriptor"]["Location"] == (
+            f"s3://{BUCKET}/tables/target_table/abc123"
+        )
+        assert len(self._s3_keys()) == 2
+
+    @mock_aws
+    def test_swap_iceberg_table_changes_nothing_when_the_target_was_changed_concurrently(
+        self, mock_aws_service
+    ):
+        source_relation, target_relation = self._iceberg_tables_at(
+            mock_aws_service,
+            {"source_table": "tables/source_table", "target_table": "tables/target_table"},
+        )
+        with self._failing_api_call("UpdateTable", "ConcurrentModificationException"):
+            with pytest.raises(botocore.exceptions.ClientError):
+                self.adapter.swap_iceberg_table(source_relation, target_relation)
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        assert glue.get_table(DatabaseName=DATABASE_NAME, Name="source_table")
+        target_table = glue.get_table(DatabaseName=DATABASE_NAME, Name="target_table")["Table"]
+        assert (
+            target_table["StorageDescriptor"]["Location"] == f"s3://{BUCKET}/tables/target_table"
+        )
+        assert len(self._s3_keys()) == 2
+
+    @mock_aws
+    def test_shares_data_with(self, mock_aws_service):
+        target, nested, sibling, same = self._iceberg_tables_at(
+            mock_aws_service,
+            {
+                "target_table": "tables/target_table",
+                "nested_table": "tables/target_table/abc123",
+                "sibling_table": "tables/target_table_v2",
+                "same_table": "tables/target_table/",
+            },
+        )
+        missing = self.adapter.Relation.create(
+            database=DATA_CATALOG_NAME, schema=DATABASE_NAME, identifier="missing_table"
+        )
+        assert self.adapter.shares_data_with(nested, target)
+        assert self.adapter.shares_data_with(target, nested)
+        assert self.adapter.shares_data_with(same, target)
+        assert not self.adapter.shares_data_with(sibling, target)
+        assert not self.adapter.shares_data_with(missing, target)
+
+    @mock_aws
+    def test_shares_data_with_compares_metadata_locations(self, mock_aws_service):
+        target, other = self._iceberg_tables_at(
+            mock_aws_service,
+            {"target_table": "tables/target_table", "other_table": "tables/other_table"},
+        )
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        other_table = glue.get_table(DatabaseName=DATABASE_NAME, Name="other_table")["Table"]
+        glue.update_table(
+            DatabaseName=DATABASE_NAME,
+            TableInput={
+                "Name": "other_table",
+                "StorageDescriptor": other_table["StorageDescriptor"],
+                "TableType": "EXTERNAL_TABLE",
+                "Parameters": {
+                    "metadata_location": f"s3://{BUCKET}/tables/target_table/metadata/2.json",
+                    "table_type": "ICEBERG",
+                },
+            },
+        )
+        assert self.adapter.shares_data_with(other, target)
+
+    @mock_aws
+    def test_swap_iceberg_table(self, mock_aws_service):
+        source_relation, target_relation = self._iceberg_swap_relations(mock_aws_service)
+        self.adapter.swap_iceberg_table(source_relation, target_relation)
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        target_table = glue.get_table(DatabaseName=DATABASE_NAME, Name="target_table")["Table"]
+        assert target_table["StorageDescriptor"]["Location"] == (
+            f"s3://{BUCKET}/tables/data/source_table"
+        )
+        assert target_table["Parameters"]["metadata_location"] == (
+            f"s3://{BUCKET}/tables/metadata/source_table/123.json"
+        )
+        assert "previous_metadata_location" not in target_table["Parameters"]
+
+    @mock_aws
+    def test_swap_iceberg_table_removes_the_source_table_but_not_its_data(self, mock_aws_service):
+        source_relation, target_relation = self._iceberg_swap_relations(mock_aws_service)
+        self.adapter.swap_iceberg_table(source_relation, target_relation)
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        with pytest.raises(glue.exceptions.EntityNotFoundException):
+            glue.get_table(DatabaseName=DATABASE_NAME, Name="source_table")
+        s3 = boto3.client("s3", region_name=AWS_REGION)
+        keys = [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])]
+        assert "tables/data/source_table/data.parquet" in keys
+
+    @mock_aws
+    def test_swap_iceberg_table_deletes_the_old_data_of_the_target_table(self, mock_aws_service):
+        source_relation, target_relation = self._iceberg_swap_relations(mock_aws_service)
+        self.adapter.swap_iceberg_table(source_relation, target_relation)
+        s3 = boto3.client("s3", region_name=AWS_REGION)
+        keys = [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])]
+        assert "tables/data/target_table/data.parquet" not in keys
+
+    @mock_aws
+    def test_swap_iceberg_table_keeps_the_owner_and_description_of_the_target(
+        self, mock_aws_service
+    ):
+        source_relation, target_relation = self._iceberg_swap_relations(mock_aws_service)
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        target_table = glue.get_table(DatabaseName=DATABASE_NAME, Name="target_table")["Table"]
+        glue.update_table(
+            DatabaseName=DATABASE_NAME,
+            TableInput={
+                "Name": "target_table",
+                "Owner": "the-owner",
+                "Description": "the description",
+                "StorageDescriptor": target_table["StorageDescriptor"],
+                "PartitionKeys": target_table["PartitionKeys"],
+                "TableType": target_table["TableType"],
+                "Parameters": target_table["Parameters"],
+            },
+        )
+        self.adapter.swap_iceberg_table(source_relation, target_relation)
+        target_table = glue.get_table(DatabaseName=DATABASE_NAME, Name="target_table")["Table"]
+        assert target_table["Owner"] == "the-owner"
+        assert target_table["Description"] == "the description"
+        assert target_table["StorageDescriptor"]["Location"] == (
+            f"s3://{BUCKET}/tables/data/source_table"
+        )
+
+    @mock_aws
+    def test_swap_iceberg_table_raises_when_the_target_does_not_exist(self, mock_aws_service):
+        source_relation, _ = self._iceberg_swap_relations(mock_aws_service)
+        missing_relation = self.adapter.Relation.create(
+            database=DATA_CATALOG_NAME, schema=DATABASE_NAME, identifier="missing_table"
+        )
+        with pytest.raises(DbtRuntimeError, match="was not found in the Glue catalog"):
+            self.adapter.swap_iceberg_table(source_relation, missing_relation)
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        assert glue.get_table(DatabaseName=DATABASE_NAME, Name="source_table")
+
+    def test_swap_iceberg_table_raises_for_s3_tables(self):
+        self.adapter.acquire_connection("dummy")
+        source_relation = self.adapter.Relation.create(
+            database="s3tablescatalog/my-bucket", schema="my_namespace", identifier="t__ha"
+        )
+        target_relation = self.adapter.Relation.create(
+            database="s3tablescatalog/my-bucket", schema="my_namespace", identifier="t"
+        )
+        with patch.object(self.adapter, "get_glue_table") as get_glue_table:
+            with pytest.raises(DbtRuntimeError, match="S3 Tables catalog"):
+                self.adapter.swap_iceberg_table(source_relation, target_relation)
+        get_glue_table.assert_not_called()
+
+    @mock_aws
+    def test_swap_iceberg_table_raises_when_the_target_is_not_an_iceberg_table(
+        self, mock_aws_service
+    ):
+        source_relation, target_relation = self._iceberg_swap_relations(
+            mock_aws_service, target_create=mock_aws_service.create_table_without_partitions
+        )
+        with pytest.raises(DbtRuntimeError, match="is not an Iceberg table"):
+            self.adapter.swap_iceberg_table(source_relation, target_relation)
+        glue = boto3.client("glue", region_name=AWS_REGION)
+        assert glue.get_table(DatabaseName=DATABASE_NAME, Name="source_table")
+
     @mock_aws
     def test_swap_table_with_partitions_to_one_without(self, mock_aws_service):
         mock_aws_service.create_data_catalog()
@@ -1277,6 +1562,97 @@ class TestAthenaAdapter:
 
         work_group_location_enforced = self.adapter.is_work_group_output_location_enforced()
         assert not work_group_location_enforced
+
+    @mock_aws
+    def test_get_engine_version(self, mock_aws_service):
+        self.adapter.acquire_connection("dummy")
+        mock_aws_service.create_work_group_with_engine_version(
+            ATHENA_WORKGROUP, "Athena engine version 3"
+        )
+        assert self.adapter.get_engine_version() == "Athena engine version 3"
+        assert not self.adapter.is_duckdb_engine()
+
+    @mock_aws
+    def test_get_engine_version_duckdb(self, mock_aws_service):
+        self.adapter.acquire_connection("dummy")
+        mock_aws_service.create_work_group_with_engine_version(ATHENA_WORKGROUP, "DuckDB")
+        assert self.adapter.get_engine_version() == "DuckDB"
+        assert self.adapter.is_duckdb_engine()
+
+    def test_get_engine_version_of_the_primary_work_group_when_none_is_configured(self):
+        self.config = TestAthenaAdapter._config_from_settings({"work_group": None})
+        self.adapter.acquire_connection("dummy")
+        work_group = {
+            "WorkGroup": {"Configuration": {"EngineVersion": {"EffectiveEngineVersion": "DuckDB"}}}
+        }
+        with patch.object(
+            self.adapter, "_get_work_group", return_value=work_group
+        ) as get_work_group:
+            assert self.adapter.get_engine_version() == "DuckDB"
+        get_work_group.assert_called_once_with("primary")
+
+    def _probe_returning(self, engine_version):
+        response = AthenaAdapterResponse(_message="OK 1", code="OK", query_id="probe-query-id")
+        execute = patch.object(self.adapter, "execute", return_value=(response, None))
+        get_query_engine_version = patch.object(
+            self.adapter, "_get_query_engine_version", return_value=engine_version
+        )
+        return execute, get_query_engine_version
+
+    def test_get_engine_version_from_a_probe_query_if_workgroup_check_is_skipped(self):
+        self.config = TestAthenaAdapter._config_from_settings({"skip_workgroup_check": True})
+        self.adapter.acquire_connection("dummy")
+        execute, get_query_engine_version = self._probe_returning("DuckDB")
+        with execute as execute_mock, get_query_engine_version as get_query_engine_version_mock:
+            assert self.adapter.get_engine_version() == "DuckDB"
+            assert self.adapter.is_duckdb_engine()
+        execute_mock.assert_called_once_with("select 1")
+        get_query_engine_version_mock.assert_called_once_with("probe-query-id")
+
+    @mock_aws
+    def test_get_engine_version_from_a_probe_query_if_the_work_group_cant_be_read(
+        self, mock_aws_service
+    ):
+        self.adapter.acquire_connection("dummy")
+        execute, get_query_engine_version = self._probe_returning("DuckDB")
+        with execute as execute_mock, get_query_engine_version:
+            assert self.adapter.get_engine_version() == "DuckDB"
+        execute_mock.assert_called_once_with("select 1")
+
+    def test_get_engine_version_probes_only_once(self):
+        self.config = TestAthenaAdapter._config_from_settings({"skip_workgroup_check": True})
+        self.adapter.acquire_connection("dummy")
+        execute, get_query_engine_version = self._probe_returning("DuckDB")
+        with execute as execute_mock, get_query_engine_version:
+            self.adapter.get_engine_version()
+            self.adapter.is_duckdb_engine()
+            self.adapter.is_duckdb_engine()
+        execute_mock.assert_called_once()
+
+    def test_get_engine_version_detects_once_when_called_concurrently(self):
+        detections = []
+
+        def detect():
+            detections.append(1)
+            time.sleep(0.05)
+            return "DuckDB"
+
+        with patch.object(self.adapter, "_detect_engine_version", side_effect=detect):
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                results = list(executor.map(lambda _: self.adapter.get_engine_version(), range(8)))
+        assert results == ["DuckDB"] * 8
+        assert len(detections) == 1
+
+    def test_get_engine_version_if_workgroup_check_and_probe_are_skipped(self, dbt_debug_caplog):
+        self.config = TestAthenaAdapter._config_from_settings(
+            {"skip_workgroup_check": True, "skip_engine_version_probe": True}
+        )
+        self.adapter.acquire_connection("dummy")
+        with patch.object(self.adapter, "execute") as execute_mock:
+            assert self.adapter.get_engine_version() is None
+            assert not self.adapter.is_duckdb_engine()
+        execute_mock.assert_not_called()
+        assert "assuming Athena engine version 3" in dbt_debug_caplog.getvalue()
 
     @mock_aws
     def test_get_work_group_output_location_no_location(self, mock_aws_service):

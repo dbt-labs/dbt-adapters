@@ -1,4 +1,5 @@
 import datetime
+from decimal import Decimal
 from datetime import timezone
 from zoneinfo import ZoneInfo
 import math
@@ -1293,3 +1294,101 @@ class TestAthenaCursor:
         cursor.execute("SELECT * FROM table")
         rows = list(cursor.fetchall())
         assert rows == [(None,) * len(types)]
+
+    def test_query_id_is_the_query_execution_id(self, cursor):
+        assert cursor.query_id is None
+        cursor.execute("SELECT 1")
+        assert cursor.query_id == "1234-abcd"
+
+    def test_fetch_converts_decimals(self, cursor, athena_client):
+        data = [["1.5"], ["-0.25"], ["12345678901234567890.123"]]
+        page = self._create_page(athena_client, [("n", "decimal")], data)
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        rows = list(cursor.fetchall())
+        assert rows == [
+            (Decimal("1.5"),),
+            (Decimal("-0.25"),),
+            (Decimal("12345678901234567890.123"),),
+        ]
+
+    def test_fetch_converts_reals(self, cursor, athena_client):
+        page = self._create_page(athena_client, [("n", "real")], [["1.5"]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(1.5,)]
+
+    @pytest.mark.parametrize(
+        "type_name,value,expected",
+        [
+            ("TINYINT", "1", 1),
+            ("SMALLINT", "1", 1),
+            ("INTEGER", "-1", -1),
+            ("BIGINT", "9223372036854775807", 9223372036854775807),
+            ("HUGEINT", "170141183460469231731687303715884105727", 2**127 - 1),
+            ("UTINYINT", "255", 255),
+            ("USMALLINT", "65535", 65535),
+            ("UINTEGER", "4294967295", 4294967295),
+            ("UBIGINT", "18446744073709551615", 2**64 - 1),
+            ("UHUGEINT", "1", 1),
+            ("FLOAT", "1.5", 1.5),
+            ("DOUBLE", "1.5", 1.5),
+            ("DECIMAL(2,1)", "1.5", Decimal("1.5")),
+            ("DECIMAL(38, 10)", "-12.3400000000", Decimal("-12.3400000000")),
+            ("BOOLEAN", "true", True),
+            ("BOOLEAN", "false", False),
+            ("DATE", "2024-01-02", datetime.date(2024, 1, 2)),
+            ("VARCHAR", "abc", "abc"),
+        ],
+    )
+    def test_fetch_converts_duckdb_engine_types(
+        self, cursor, athena_client, type_name, value, expected
+    ):
+        page = self._create_page(athena_client, [("c", type_name)], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        rows = list(cursor.fetchall())
+        assert rows == [(expected,)]
+        assert type(rows[0][0]) is type(expected)
+
+    @pytest.mark.parametrize("query", DDL_AND_UTILITY_QUERIES)
+    def test_fetch_skips_the_header_row_of_duckdb_engine_utility_query_results(
+        self, cursor, athena_client, query
+    ):
+        statement_type, statement_subtype, query_string = query
+        page = self._create_page(athena_client, [("explain_key", "VARCHAR")], [["physical_plan"]])
+        query_execution = self._utility_query_execution(statement_type, statement_subtype)
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "SelectedEngineVersion": "DuckDB",
+            "EffectiveEngineVersion": "DuckDB",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute(query_string)
+        assert cursor.fetchall() == [("physical_plan",)]
+
+    def test_fetch_handles_duckdb_engine_ddl_results_without_rows(self, cursor, athena_client):
+        page = self._create_page(athena_client, [("Count", "BIGINT")], [])
+        query_execution = self._utility_query_execution("DDL", "CREATE_VIEW")
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "EffectiveEngineVersion": "DuckDB",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("CREATE VIEW v AS SELECT 1")
+        assert cursor.fetchall() == []
+
+    def test_fetch_does_not_skip_the_first_row_of_trino_engine_utility_query_results(
+        self, cursor, athena_client
+    ):
+        page = self._create_page(
+            athena_client, [("_", "string")], [["row0"]], include_header=False
+        )
+        query_execution = self._utility_query_execution("UTILITY", "DESCRIBE_TABLE")
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "EffectiveEngineVersion": "Athena engine version 3",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("DESCRIBE some_table")
+        assert cursor.fetchall() == [("row0",)]

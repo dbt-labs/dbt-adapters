@@ -21,6 +21,7 @@
   {%- set write_compression = config.get('write_compression', default=none) -%}
   {%- set extra_table_properties = config.get('table_properties', default=none) -%}
 
+  {%- set is_duckdb_engine = adapter.is_duckdb_engine() -%}
   {%- set location_property = 'external_location' -%}
   {%- set partition_property = 'partitioned_by' -%}
 
@@ -124,21 +125,35 @@
       {%- endif -%}
       {%- if not is_s3_tables and materialized == 'table' and ( 'unique' not in s3_data_naming or external_location is not none) -%}
         {%- set error_unique_location_iceberg -%}
-          You need to have an unique table location when creating Iceberg table since we use the RENAME feature
-          to have near-zero downtime.
+          You need to have an unique table location when creating Iceberg tables, since a new table is
+          built next to the existing one and then put in its place, to have near-zero downtime.
         {%- endset -%}
         {% do exceptions.raise_compiler_error(error_unique_location_iceberg) %}
       {%- endif -%}
     {%- endif %}
 
     create table {{ relation }}
+    {%- if is_duckdb_engine and partitioned_by is not none %}
+    {#- The DuckDB engine takes partition columns (or Iceberg partition transforms)
+        in a PARTITIONED BY clause before the WITH clause, without data types #}
+    partitioned by ({{ partitioned_by | join(', ') }})
+    {%- endif %}
     with (
+    {%- if is_duckdb_engine %}
+      {#- The DuckDB engine names the table type option `type`, has no `is_external`,
+          and always requires an explicit `location` #}
+      type='{{ table_type }}',
+    {%- if not is_s3_tables %}
+      location='{{ location }}',
+    {%- endif %}
+    {%- else %}
       table_type='{{ table_type }}',
       is_external={%- if table_type == 'iceberg' -%}false{%- else -%}true{%- endif %},
     {%- if not is_s3_tables and (not work_group_output_location_enforced or table_type == 'iceberg') -%}
       {{ location_property }}='{{ location }}',
     {%- endif %}
-    {%- if partitioned_by is not none %}
+    {%- endif %}
+    {%- if partitioned_by is not none and not is_duckdb_engine %}
       {{ partition_property }}=ARRAY{{ partitioned_by | tojson | replace('\"', '\'') }},
     {%- endif %}
     {%- if bucketed_by is not none %}
