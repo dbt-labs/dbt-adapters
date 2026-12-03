@@ -3,6 +3,8 @@ import decimal
 from datetime import date, timedelta
 from multiprocessing import get_context
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +21,7 @@ from mypy_boto3_glue.client import GlueClient
 from dbt.adapters.athena import AthenaAdapter
 from dbt.adapters.athena import Plugin as AthenaPlugin
 from dbt.adapters.athena.column import AthenaColumn
+from dbt.adapters.athena.connections import AthenaAdapterResponse
 from dbt.adapters.athena.exceptions import S3LocationException
 from dbt.adapters.athena.relation import AthenaRelation, TableType
 from dbt.adapters.athena.utils import AthenaCatalogType
@@ -1527,11 +1530,80 @@ class TestAthenaAdapter:
         assert self.adapter.get_engine_version() == "DuckDB"
         assert self.adapter.is_duckdb_engine()
 
-    def test_get_engine_version_if_workgroup_check_is_skipped(self):
+    def test_get_engine_version_of_the_primary_work_group_when_none_is_configured(self):
+        self.config = TestAthenaAdapter._config_from_settings({"work_group": None})
+        self.adapter.acquire_connection("dummy")
+        work_group = {
+            "WorkGroup": {"Configuration": {"EngineVersion": {"EffectiveEngineVersion": "DuckDB"}}}
+        }
+        with patch.object(
+            self.adapter, "_get_work_group", return_value=work_group
+        ) as get_work_group:
+            assert self.adapter.get_engine_version() == "DuckDB"
+        get_work_group.assert_called_once_with("primary")
+
+    def _probe_returning(self, engine_version):
+        response = AthenaAdapterResponse(_message="OK 1", code="OK", query_id="probe-query-id")
+        execute = patch.object(self.adapter, "execute", return_value=(response, None))
+        get_query_engine_version = patch.object(
+            self.adapter, "_get_query_engine_version", return_value=engine_version
+        )
+        return execute, get_query_engine_version
+
+    def test_get_engine_version_from_a_probe_query_if_workgroup_check_is_skipped(self):
         self.config = TestAthenaAdapter._config_from_settings({"skip_workgroup_check": True})
         self.adapter.acquire_connection("dummy")
-        assert self.adapter.get_engine_version() is None
-        assert not self.adapter.is_duckdb_engine()
+        execute, get_query_engine_version = self._probe_returning("DuckDB")
+        with execute as execute_mock, get_query_engine_version as get_query_engine_version_mock:
+            assert self.adapter.get_engine_version() == "DuckDB"
+            assert self.adapter.is_duckdb_engine()
+        execute_mock.assert_called_once_with("select 1")
+        get_query_engine_version_mock.assert_called_once_with("probe-query-id")
+
+    @mock_aws
+    def test_get_engine_version_from_a_probe_query_if_the_work_group_cant_be_read(
+        self, mock_aws_service
+    ):
+        self.adapter.acquire_connection("dummy")
+        execute, get_query_engine_version = self._probe_returning("DuckDB")
+        with execute as execute_mock, get_query_engine_version:
+            assert self.adapter.get_engine_version() == "DuckDB"
+        execute_mock.assert_called_once_with("select 1")
+
+    def test_get_engine_version_probes_only_once(self):
+        self.config = TestAthenaAdapter._config_from_settings({"skip_workgroup_check": True})
+        self.adapter.acquire_connection("dummy")
+        execute, get_query_engine_version = self._probe_returning("DuckDB")
+        with execute as execute_mock, get_query_engine_version:
+            self.adapter.get_engine_version()
+            self.adapter.is_duckdb_engine()
+            self.adapter.is_duckdb_engine()
+        execute_mock.assert_called_once()
+
+    def test_get_engine_version_detects_once_when_called_concurrently(self):
+        detections = []
+
+        def detect():
+            detections.append(1)
+            time.sleep(0.05)
+            return "DuckDB"
+
+        with patch.object(self.adapter, "_detect_engine_version", side_effect=detect):
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                results = list(executor.map(lambda _: self.adapter.get_engine_version(), range(8)))
+        assert results == ["DuckDB"] * 8
+        assert len(detections) == 1
+
+    def test_get_engine_version_if_workgroup_check_and_probe_are_skipped(self, dbt_debug_caplog):
+        self.config = TestAthenaAdapter._config_from_settings(
+            {"skip_workgroup_check": True, "skip_engine_version_probe": True}
+        )
+        self.adapter.acquire_connection("dummy")
+        with patch.object(self.adapter, "execute") as execute_mock:
+            assert self.adapter.get_engine_version() is None
+            assert not self.adapter.is_duckdb_engine()
+        execute_mock.assert_not_called()
+        assert "assuming Athena engine version 3" in dbt_debug_caplog.getvalue()
 
     @mock_aws
     def test_get_work_group_output_location_no_location(self, mock_aws_service):
