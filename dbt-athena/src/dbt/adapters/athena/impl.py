@@ -1165,10 +1165,23 @@ class AthenaAdapter(SQLAdapter):
         target's old data.
 
         This is used on engines that can't rename Iceberg tables, like the DuckDB engine.
-        The Glue update is a regular Iceberg catalog commit: it records the previous
-        metadata location and is conditional on the target's Glue table version, so a
-        concurrent commit to the target makes it fail instead of being overwritten.
+        The Glue update is conditional on the target's Glue table version, so a concurrent
+        commit to the target makes it fail instead of being overwritten.
         """
+        for relation in (src_relation, target_relation):
+            if self.is_s3_tables_database(relation.database):
+                raise DbtRuntimeError(
+                    f"{relation.render()} is in an S3 Tables catalog, which doesn't support "
+                    "swapping tables"
+                )
+
+        src_table = self._get_glue_table_or_raise(src_relation)
+        target_table = self._get_glue_table_or_raise(target_relation)
+
+        for relation, table in ((src_relation, src_table), (target_relation, target_table)):
+            if table.get("Parameters", {}).get("table_type", "").lower() != "iceberg":
+                raise DbtRuntimeError(f"{relation.render()} is not an Iceberg table")
+
         conn = self.connections.get_thread_connection()
         creds = conn.credentials
         client = conn.handle
@@ -1185,38 +1198,19 @@ class AthenaAdapter(SQLAdapter):
                 config=get_boto3_config(num_retries=creds.effective_num_retries),
             )
 
-        src_table = glue_client.get_table(
-            CatalogId=src_catalog_id,
-            DatabaseName=src_relation.schema,
-            Name=src_relation.identifier,
-        )["Table"]
-        target_table = glue_client.get_table(
-            CatalogId=target_catalog_id,
-            DatabaseName=target_relation.schema,
-            Name=target_relation.identifier,
-        )["Table"]
-
-        for relation, table in ((src_relation, src_table), (target_relation, target_table)):
-            if table.get("Parameters", {}).get("table_type", "").lower() != "iceberg":
-                raise DbtRuntimeError(f"{relation.render()} is not an Iceberg table")
-
         old_location = target_table.get("StorageDescriptor", {}).get("Location")
         new_location = src_table.get("StorageDescriptor", {}).get("Location")
-
-        parameters = dict(src_table["Parameters"])
-        parameters.pop("previous_metadata_location", None)
-        target_metadata_location = target_table["Parameters"].get("metadata_location")
-        if target_metadata_location:
-            parameters["previous_metadata_location"] = target_metadata_location
 
         table_input: TableInputTypeDef = {
             "Name": target_relation.identifier,
             "StorageDescriptor": src_table["StorageDescriptor"],
             "PartitionKeys": src_table.get("PartitionKeys", []),
             "TableType": src_table["TableType"],
-            "Parameters": parameters,
-            "Description": target_table.get("Description", ""),
+            "Parameters": src_table["Parameters"],
         }
+        for key in ("Description", "Owner", "Retention"):
+            if key in target_table:
+                table_input[key] = target_table[key]  # type: ignore[literal-required]
         update_args: Dict[str, Any] = {}
         if "VersionId" in target_table:
             update_args["VersionId"] = target_table["VersionId"]
@@ -1252,6 +1246,12 @@ class AthenaAdapter(SQLAdapter):
             and not self._s3_locations_overlap(old_location, new_location)
         ):
             self.delete_from_s3(old_location)
+
+    def _get_glue_table_or_raise(self, relation: AthenaRelation) -> TableTypeDef:
+        table = self.get_glue_table(relation)
+        if not table:
+            raise DbtRuntimeError(f"{relation.render()} was not found in the Glue catalog")
+        return table["Table"]
 
     @staticmethod
     def _s3_locations_overlap(location: str, other_location: str) -> bool:

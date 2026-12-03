@@ -126,6 +126,7 @@
           {% endcall %}
         {%- endif -%}
         {%- do adapter.swap_iceberg_table(tmp_relation, target_relation) -%}
+        {%- do adapter.expire_glue_table_versions(target_relation, versions_to_keep, False) -%}
       {%- else -%}
         {%- do drop_relation(old_relation) -%}
         {%- set query_result = safe_create_table_as(False, target_relation, compiled_code, language, force_batch) -%}
