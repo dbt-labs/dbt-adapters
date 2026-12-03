@@ -1295,6 +1295,11 @@ class TestAthenaCursor:
         rows = list(cursor.fetchall())
         assert rows == [(None,) * len(types)]
 
+    def test_query_id_is_the_query_execution_id(self, cursor):
+        assert cursor.query_id is None
+        cursor.execute("SELECT 1")
+        assert cursor.query_id == "1234-abcd"
+
     def test_fetch_converts_decimals(self, cursor, athena_client):
         data = [["1.5"], ["-0.25"], ["12345678901234567890.123"]]
         page = self._create_page(athena_client, [("n", "decimal")], data)

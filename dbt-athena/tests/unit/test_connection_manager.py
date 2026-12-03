@@ -20,12 +20,14 @@ class TestAthenaConnectionManager:
         cursor.rowcount = 1
         cursor.state = state
         cursor.data_scanned_in_bytes = 123
+        cursor.query_id = "1234-abcd"
         cm = AthenaConnectionManager(mock.MagicMock(), get_context("spawn"))
         response = cm.get_response(cursor)
         assert isinstance(response, AthenaAdapterResponse)
         assert response.code == result
         assert response.rows_affected == 1
         assert response.data_scanned_in_bytes == 123
+        assert response.query_id == "1234-abcd"
 
     def test_data_type_code_to_name(self):
         cm = AthenaConnectionManager(mock.MagicMock(), get_context("spawn"))

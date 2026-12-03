@@ -30,7 +30,7 @@ from uuid import uuid4
 
 import agate
 import mmh3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from dbt_common.clients.agate_helper import table_from_rows
 from dbt_common.contracts.constraints import ConstraintType
 from dbt_common.exceptions import DbtRuntimeError
@@ -229,6 +229,9 @@ class AthenaAdapter(SQLAdapter):
 
     def __init__(self, config, mp_context: SpawnContext) -> None:
         super().__init__(config, mp_context)
+        self._engine_version_lock = Lock()
+        self._engine_version_detected = False
+        self._engine_version: Optional[str] = None
         # Resolved once via STS and reused (the identity is stable for the run) so we don't
         # call GetCallerIdentity on every _get_data_catalog / relation lookup.
         self._aws_account_id: Optional[str] = None
@@ -378,23 +381,62 @@ class AthenaAdapter(SQLAdapter):
     @available
     def get_engine_version(self) -> Optional[str]:
         """
-        Returns the effective engine version of the configured work group, e.g.
-        "Athena engine version 3" or "DuckDB", or None when it can't be determined
-        (no work group configured, or the work group check is skipped).
+        Returns the effective engine version that queries run on, e.g.
+        "Athena engine version 3" or "DuckDB", or None when it can't be determined.
+
+        The engine version is read from the work group ("primary" when none is
+        configured), unless skip_workgroup_check is set. Otherwise, or when the work
+        group can't be read, it is read from the execution of a probe query, unless
+        skip_engine_version_probe is set.
         """
+        with self._engine_version_lock:
+            if not self._engine_version_detected:
+                self._engine_version = self._detect_engine_version()
+                self._engine_version_detected = True
+            return self._engine_version
+
+    def _detect_engine_version(self) -> Optional[str]:
         conn = self.connections.get_thread_connection()
         creds = conn.credentials
 
-        if creds.work_group and not creds.skip_workgroup_check:
-            work_group = self._get_work_group(creds.work_group)
-            return (
-                work_group.get("WorkGroup", {})
-                .get("Configuration", {})
-                .get("EngineVersion", {})
-                .get("EffectiveEngineVersion", None)
-            )
-        else:
-            return None
+        if not creds.skip_workgroup_check:
+            work_group_name = creds.work_group or "primary"
+            try:
+                work_group = self._get_work_group(work_group_name)
+            except (BotoCoreError, ClientError) as e:
+                LOGGER.debug(
+                    f"Could not read the engine version of work group {work_group_name}: {e}"
+                )
+            else:
+                engine_version = (
+                    work_group.get("WorkGroup", {})
+                    .get("Configuration", {})
+                    .get("EngineVersion", {})
+                    .get("EffectiveEngineVersion", None)
+                )
+                if engine_version:
+                    return engine_version
+
+        if not creds.skip_engine_version_probe:
+            response, _ = self.execute("select 1")
+            if response.query_id:
+                return self._get_query_engine_version(response.query_id)
+
+        LOGGER.warning(
+            "Could not determine the Athena engine version, assuming Athena engine version 3. "
+            "Unset skip_workgroup_check or skip_engine_version_probe to detect it."
+        )
+        return None
+
+    def _get_query_engine_version(self, query_id: str) -> Optional[str]:
+        athena_client = self._athena_client()
+
+        query_execution = athena_client.get_query_execution(QueryExecutionId=query_id)
+        return (
+            query_execution.get("QueryExecution", {})
+            .get("EngineVersion", {})
+            .get("EffectiveEngineVersion", None)
+        )
 
     @available
     def is_duckdb_engine(self) -> bool:
