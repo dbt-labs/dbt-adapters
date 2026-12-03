@@ -70,7 +70,7 @@
     should_full_refresh()
     and table_type == 'iceberg'
     and ('unique' not in s3_data_naming or external_location is not none)
-    and not (adapter.is_duckdb_engine() and adapter.get_glue_table_type(existing_relation).value != 'iceberg_table')
+    and not (adapter.is_duckdb_engine() and get_existing_glue_table_type(existing_relation) != 'iceberg_table')
   ) -%}
     {%- if adapter.is_duckdb_engine() and ('unique' not in s3_data_naming or config.get('external_location') is not none) -%}
       {%- set error_shared_location_duckdb -%}

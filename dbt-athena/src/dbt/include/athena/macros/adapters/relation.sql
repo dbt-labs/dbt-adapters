@@ -19,6 +19,14 @@
   {%- do adapter.delete_from_glue_catalog(relation) -%}
 {% endmacro %}
 
+{% macro get_existing_glue_table_type(relation) -%}
+  {%- set table_type = adapter.get_glue_table_type(relation) -%}
+  {%- if table_type is none -%}
+    {% do exceptions.raise_compiler_error(relation ~ ' was not found in the Glue catalog. It may have been dropped while dbt was running.') %}
+  {%- endif -%}
+  {{ return(table_type.value) }}
+{%- endmacro %}
+
 {% macro drop_leftover_relation(relation, target_relation) -%}
   {%- if adapter.shares_data_with(relation, target_relation) -%}
     {%- do log('Leftover ' ~ relation ~ ' shares its data with ' ~ target_relation ~ ', removing it from the Glue catalog only') -%}

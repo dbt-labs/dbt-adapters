@@ -114,7 +114,7 @@
       -- The DuckDB engine can't rename tables, so instead of renaming the new table into
       -- place, an existing Iceberg table is swapped with the new table in the Glue catalog.
       -- Anything else (a view or a Hive table) can't be swapped, and is dropped first.
-      {%- set old_relation_table_type = adapter.get_glue_table_type(old_relation).value -%}
+      {%- set old_relation_table_type = get_existing_glue_table_type(old_relation) -%}
       {%- if old_relation_table_type == 'iceberg_table' -%}
         {%- if old_tmp_relation is not none -%}
           {%- do drop_leftover_relation(old_tmp_relation, target_relation) -%}
