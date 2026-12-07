@@ -15,6 +15,7 @@
   {% set target_relation = this.incorporate(type='table') %}
   {% set existing_relation = load_relation(this) %}
   {% set s3_data_naming = config.get('s3_data_naming', default=target.s3_data_naming) %}
+  {% set external_location = config.get('external_location', default=none) %}
   -- If using insert_overwrite on Hive table, allow to set a unique tmp table suffix
   {% if unique_tmp_table_suffix == True and strategy == 'insert_overwrite' and table_type == 'hive' %}
     {% set tmp_table_suffix = adapter.generate_unique_temporary_table_suffix() %}
@@ -64,12 +65,12 @@
     {% set build_sql = "select '" ~ query_result ~ "'" -%}
 
   -- Running in full refresh, support High Availability for Iceberg table type --
-  -- Must use s3_data_naming schema_table_unique in order to support high availability --
+  -- Restrict the HA branch to unique S3 naming strategies without a configured external location --
   -- on a full fresh for an incremental iceberg table --
-  {%- elif (
-    should_full_refresh()
-    and table_type == 'iceberg'
-    and ('unique' not in s3_data_naming or external_location is not none)
+    {%- elif (
+      should_full_refresh()
+      and table_type == 'iceberg'
+      and ('unique' in s3_data_naming and external_location is none)
   ) -%}
     -- create a new tmp_relation that has its s3 path set to the target location path
     -- except with a unique UUID
