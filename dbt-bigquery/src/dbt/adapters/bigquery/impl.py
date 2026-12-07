@@ -95,6 +95,7 @@ from dbt.adapters.bigquery.relation_configs import (
     BigQueryBaseRelationConfig,
     BigQueryMaterializedViewConfig,
     PartitionConfig,
+    RowAccessPolicyConfig,
 )
 from dbt.adapters.bigquery.utility import sql_escape
 
@@ -192,7 +193,7 @@ class BigqueryConfig(AdapterConfig):
     enable_change_history: Optional[bool] = None
     job_execution_timeout_seconds: Optional[int] = None
     reservation: Optional[str] = None
-    row_access_policy: Optional[Dict[str, Any]] = None
+    row_access_policies: Optional[List[Dict[str, Any]]] = None
 
 
 class BigQueryAdapter(BaseAdapter):
@@ -850,48 +851,52 @@ class BigQueryAdapter(BaseAdapter):
         client.update_table(table, ["description"])
 
     @available.parse_none
-    def persist_row_access_policy(self, relation, policy_config):
-        """Apply a BigQuery row access policy to a table after materialization.
+    def apply_row_access_policies(self, relation, raw_policies) -> None:
+        """Reconcile a table's row access policies with the `row_access_policies` config.
 
-        BigQuery drops row access policies on CREATE OR REPLACE TABLE, so this
-        must be called after every table build to reapply them.
+        When the config is not set, existing policies are left alone. When it is set
+        (including an empty list), dbt owns the full set of policies on the table:
 
-        Args:
-            relation: The target relation (table).
-            policy_config: Dict with keys:
-                - filter_using: SQL predicate (required)
-                - grantees: List of principals to grant access (required)
-                - policy_name: Policy name (optional, defaults to 'dbt_row_access')
+        1. Every declared policy is applied with CREATE OR REPLACE, which is atomic,
+           so the table never passes through a state with no policy.
+        2. Existing policies that are no longer declared are dropped afterwards. An
+           empty list uses DROP ALL, because BigQuery refuses to drop a table's last
+           policy with DROP ROW ACCESS POLICY.
+
+        BigQuery drops all policies on CREATE OR REPLACE TABLE and WRITE_TRUNCATE
+        jobs, so this runs after every table and incremental build.
         """
-        if not policy_config:
+        desired = RowAccessPolicyConfig.parse_list(raw_policies)
+        if desired is None:
             return
 
-        filter_using = policy_config.get("filter_using")
-        grantees = policy_config.get("grantees")
-        policy_name = policy_config.get("policy_name", "dbt_row_access")
+        existing = self._list_row_access_policy_names(relation)
 
-        if not filter_using or not grantees:
-            raise dbt_common.exceptions.DbtRuntimeError(
-                "row_access_policy requires both 'filter_using' and 'grantees' keys. "
-                f"Got: {policy_config}"
-            )
+        for policy in desired:
+            self.connections.raw_execute(policy.create_or_replace_sql(relation))
 
-        if isinstance(grantees, str):
-            grantees = [grantees]
+        desired_names = {policy.name.lower() for policy in desired}
+        stale = [name for name in existing if name.lower() not in desired_names]
+        if not stale:
+            return
 
-        grantee_list = ", ".join(f'"{g}"' for g in grantees)
+        if not desired:
+            self.connections.raw_execute(f"DROP ALL ROW ACCESS POLICIES ON {relation}")
+        else:
+            for name in stale:
+                self.connections.raw_execute(
+                    f"DROP ROW ACCESS POLICY IF EXISTS `{name}` ON {relation}"
+                )
 
-        drop_sql = f"DROP ROW ACCESS POLICY IF EXISTS `{policy_name}` ON {relation}"
-        create_sql = (
-            f"CREATE ROW ACCESS POLICY `{policy_name}` ON {relation} "
-            f"GRANT TO ({grantee_list}) "
-            f"FILTER USING ({filter_using})"
+    def _list_row_access_policy_names(self, relation) -> List[str]:
+        sql = (
+            "SELECT row_access_policy_name "
+            f"FROM `{relation.database}`.`{relation.schema}`.INFORMATION_SCHEMA.ROW_ACCESS_POLICIES "
+            f"WHERE table_name = '{sql_escape(relation.identifier)}' "
+            "ORDER BY row_access_policy_name"
         )
-
-        conn = self.connections.get_thread_connection()
-        client = conn.handle
-        client.query(drop_sql).result()
-        client.query(create_sql).result()
+        _, iterator = self.connections.raw_execute(sql)
+        return [row[0] for row in iterator]
 
     @available.parse_none
     @record_function(

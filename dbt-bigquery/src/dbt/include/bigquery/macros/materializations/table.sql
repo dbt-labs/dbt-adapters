@@ -41,7 +41,7 @@
 
   {% do persist_docs(target_relation, model) %}
 
-  {{ bigquery__persist_row_access_policy(target_relation, model) }}
+  {% do apply_row_access_policies(target_relation) %}
 
   {{ return({'relations': [target_relation]}) }}
 

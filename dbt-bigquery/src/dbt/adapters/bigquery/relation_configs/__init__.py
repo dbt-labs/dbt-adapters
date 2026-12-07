@@ -19,3 +19,4 @@ from dbt.adapters.bigquery.relation_configs._policies import (
     BigQueryIncludePolicy,
     BigQueryQuotePolicy,
 )
+from dbt.adapters.bigquery.relation_configs._row_access_policy import RowAccessPolicyConfig

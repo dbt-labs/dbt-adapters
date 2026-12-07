@@ -1,5 +1,7 @@
 {% materialization materialized_view, adapter='bigquery' -%}
 
+    {% do bigquery__reject_row_access_policies('materialized_view') %}
+
     {% set relations = materialization_materialized_view_default() %}
 
     {% if config.get('grant_access_to') %}
