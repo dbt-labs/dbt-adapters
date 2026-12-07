@@ -1,13 +1,19 @@
 import os
 import pytest
 import logging
+import warnings
 from importlib import reload
 from unittest.mock import Mock, patch, call
 import multiprocessing
+import snowflake.connector.errors
+from snowflake.connector.errors import DatabaseError, Error, InternalError
+from dbt.adapters.contracts.connection import Connection
 from dbt.adapters.exceptions.connection import FailedToConnectError
 from dbt_common.exceptions import DbtConfigError
 import dbt.adapters.snowflake.connections as connections
 import dbt.adapters.events.logging
+
+from .utils import ignore_connector_4_http_error_warnings
 
 
 class TestSnowflakeLogging:
@@ -364,6 +370,227 @@ class TestSnowflakeCredentialsCertRevocationCheckMode:
         assert connections._connector_major_version() in (4, 5)
 
 
+class TestSnowflakeCredentialsLogoutArgs:
+    """Connector 5.x warns when `enable_server_session_keep_alive_auto_detection` is
+    unset, so dbt pins its current default; connector 4.x does not have the option"""
+
+    @pytest.mark.parametrize(
+        "connector_major_version,expected_args",
+        [
+            (4, {}),
+            (5, {"enable_server_session_keep_alive_auto_detection": True}),
+        ],
+    )
+    def test_logout_args(self, connector_major_version, expected_args):
+        creds = connections.SnowflakeCredentials(
+            account="test_account",
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+        )
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            assert creds.logout_args() == expected_args
+
+
+class TestSnowflakeCredentialsAccountArgs:
+    """account_args() passes connector 5.x the account name that 4.x logs in with"""
+
+    @pytest.mark.parametrize(
+        "connector_major_version,profile_settings,expected_args",
+        [
+            # connector 4.x trims a dotted account itself
+            (4, {"account": "abc_def.us-east-1"}, {"account": "abc-def.us-east-1"}),
+            (5, {"account": "myorg-abc_def"}, {"account": "myorg-abc-def"}),
+            (
+                5,
+                {"account": "abc_def.us-east-1"},
+                {"account": "abc-def", "host": "abc-def.us-east-1.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "xy12345.us-east-2.aws"},
+                {"account": "xy12345", "host": "xy12345.us-east-2.aws.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "myorg-abc_def.privatelink"},
+                {
+                    "account": "myorg-abc-def",
+                    "host": "myorg-abc-def.privatelink.snowflakecomputing.com",
+                },
+            ),
+            (
+                5,
+                {"account": "abc_def-1a2b3c.global"},
+                {"account": "abc-def", "host": "abc-def-1a2b3c.global.snowflakecomputing.com"},
+            ),
+            (
+                5,
+                {"account": "xy12345.cn-north-1"},
+                {"account": "xy12345", "host": "xy12345.cn-north-1.snowflakecomputing.cn"},
+            ),
+            # a host set in the profile is passed by `auth_args()`; only the name is trimmed
+            (
+                5,
+                {
+                    "account": "abc_def.us-east-1",
+                    "host": "abc_def.us-east-1.snowflakecomputing.com",
+                },
+                {"account": "abc-def"},
+            ),
+        ],
+        ids=[
+            "4_dotted",
+            "5_undotted",
+            "5_region",
+            "5_region_and_cloud",
+            "5_privatelink",
+            "5_global",
+            "5_china",
+            "5_profile_host",
+        ],
+    )
+    def test_account_args(self, connector_major_version, profile_settings, expected_args):
+        creds = connections.SnowflakeCredentials(
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+            **profile_settings,
+        )
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            assert creds.account_args() == expected_args
+
+
+@ignore_connector_4_http_error_warnings
+class TestSnowflakeConnectRetryableExceptions:
+    """Connector 5.x never raises the HTTP error classes that 4.x raises while connecting, and
+    touching them emits a DeprecationWarning, so dbt only retries on them with 4.x"""
+
+    HTTP_ERROR_NAMES = (
+        "InternalServerError",
+        "ServiceUnavailableError",
+        "GatewayTimeoutError",
+        "RequestTimeoutError",
+        "BadGatewayError",
+        "OtherHTTPRetryableError",
+        "BindUploadError",
+    )
+
+    @pytest.fixture
+    def base_credentials(self):
+        return {
+            "account": "test_account",
+            "user": "test_user",
+            "password": "test_password",
+            "database": "test_db",
+            "schema": "test_schema",
+        }
+
+    @classmethod
+    def http_errors(cls):
+        return [getattr(snowflake.connector.errors, name) for name in cls.HTTP_ERROR_NAMES]
+
+    @pytest.mark.parametrize("connector_major_version", [4, 5])
+    @pytest.mark.parametrize(
+        "profile_settings,expected_leading",
+        [
+            ({}, [InternalError]),
+            ({"retry_on_database_errors": True}, [DatabaseError, InternalError]),
+        ],
+        ids=["default", "retry_on_database_errors"],
+    )
+    def test_retryable_exceptions(
+        self, base_credentials, connector_major_version, profile_settings, expected_leading
+    ):
+        creds = connections.SnowflakeCredentials(**base_credentials, **profile_settings)
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            retryable = creds.connect_retryable_exceptions()
+        expected_http_errors = self.http_errors() if connector_major_version == 4 else []
+        assert retryable == expected_leading + expected_http_errors
+
+    @pytest.mark.parametrize("connector_major_version", [4, 5])
+    def test_retry_all(self, base_credentials, connector_major_version):
+        creds = connections.SnowflakeCredentials(
+            **base_credentials, retry_all=True, retry_on_database_errors=True
+        )
+        with patch.object(
+            connections, "_connector_major_version", return_value=connector_major_version
+        ):
+            assert creds.connect_retryable_exceptions() == [Error]
+
+    def test_connector_5_does_not_touch_deprecated_errors(self, base_credentials):
+        creds = connections.SnowflakeCredentials(**base_credentials)
+        with patch.object(connections, "_connector_major_version", return_value=5):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                creds.connect_retryable_exceptions()
+
+    def test_deprecated_errors_are_not_imported(self):
+        for name in self.HTTP_ERROR_NAMES:
+            assert not hasattr(connections, name)
+
+    @pytest.mark.parametrize(
+        "connector_major_version,error_name",
+        [(4, "ServiceUnavailableError"), (5, "InternalError")],
+    )
+    def test_open_retries(self, base_credentials, connector_major_version, error_name):
+        creds = connections.SnowflakeCredentials(
+            **base_credentials, connect_retries=1, connect_timeout=0
+        )
+        connection = Connection(type="snowflake", name="test", credentials=creds)
+        handle = Mock()
+        error = getattr(snowflake.connector.errors, error_name)(msg="transient")
+        with (
+            patch.object(
+                connections, "_connector_major_version", return_value=connector_major_version
+            ),
+            patch.object(connections, "get_record_mode_from_env", return_value=None),
+            patch.object(
+                connections.snowflake.connector, "connect", side_effect=[error, handle]
+            ) as connect,
+        ):
+            connections.SnowflakeConnectionManager.open(connection)
+        assert connect.call_count == 2
+        assert connection.state == "open"
+        assert connection.handle is handle
+
+
+class TestSnowflakeCredentialsTokenCacheArgs:
+    """Connector 5.x treats `client_request_mfa_token` as a deprecated alias of
+    `client_store_temporary_credential`, so dbt only passes it on 4.x"""
+
+    @pytest.mark.parametrize(
+        "connector_major_version,expect_mfa_token",
+        [(4, True), (5, False)],
+    )
+    def test_token_cache_args(self, connector_major_version, expect_mfa_token):
+        creds = connections.SnowflakeCredentials(
+            account="test_account",
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+            authenticator="username_password_mfa",
+        )
+        with (
+            patch.object(
+                connections, "_connector_major_version", return_value=connector_major_version
+            ),
+            patch.object(creds, "_get_private_key", return_value=None),
+        ):
+            args = creds.auth_args()
+        assert args["client_store_temporary_credential"] is True
+        assert ("client_request_mfa_token" in args) is expect_mfa_token
+
+
 class TestSnowflakeCredentialsPATAuth:
     """Test suite for Programmatic Access Token (PAT) authentication"""
 
@@ -549,3 +776,138 @@ def test_connnections_credentials_wif_authenticator_fails_with_entra_resource_an
         "workload_identity_entra_resource can only be set if workload_identity_provider is Azure"
         in str(excinfo)
     )
+
+
+class TestAddQueryBindings:
+    """Decimal bindings are passed to the connector as strings: connector 4.x quotes
+    Decimals in client-side binding, 5.x renders them bare (NaN/Infinity -> invalid SQL)"""
+
+    def _bindings_sent(self, bindings):
+        manager = connections.SnowflakeConnectionManager.__new__(
+            connections.SnowflakeConnectionManager
+        )
+        with patch.object(
+            manager, "_add_standard_queries", return_value=(Mock(), Mock())
+        ) as add_standard:
+            manager.add_query("insert into t values (%s, %s, %s, %s, %s)", bindings=bindings)
+        return add_standard.call_args.kwargs["bindings"]
+
+    def test_decimals_are_bound_as_strings(self):
+        from decimal import Decimal
+
+        sent = self._bindings_sent(
+            [
+                Decimal("1.5"),
+                Decimal("NaN"),
+                Decimal("Infinity"),
+                Decimal("-Infinity"),
+                Decimal("1E+3"),
+            ]
+        )
+        assert sent == ("1.5", "NaN", "Infinity", "-Infinity", "1E+3")
+
+    def test_decimals_inside_list_bindings_are_bound_as_strings(self):
+        from decimal import Decimal
+
+        sent = self._bindings_sent([[Decimal("1"), Decimal("NaN"), 3], "a"])
+        assert sent == (["1", "NaN", 3], "a")
+
+    def test_other_types_are_unchanged(self):
+        import datetime
+
+        ts = datetime.datetime(2024, 1, 2, 3, 4, 5)
+        sent = self._bindings_sent(iter([1, 2.5, "a", None, ts]))
+        assert sent == (1, 2.5, "a", None, ts)
+
+
+class TestGetResultFromCursorRefetch:
+    """Connector 5.x does not retry a result-chunk download that drops partway through
+    (snowflakedb/drivers#1370), so dbt loads the stored result again by query id, once."""
+
+    CHUNK_ERROR = (
+        "[Snowflake Exception] error getting next batch from stream: External error: "
+        "Failed to communicate with Snowflake to get chunk data, error code: 22"
+    )
+    ROWS = [(1, "a"), (2, "b")]
+
+    def _cursor(self, fetch_results, sfqid="01-query"):
+        cursor = Mock()
+        cursor.sfqid = sfqid
+        cursor.description = [("ID",), ("S",)]
+        cursor.fetchall.side_effect = fetch_results
+        cursor.fetchmany.side_effect = fetch_results
+        return cursor
+
+    def _get_result(self, cursor, limit=None):
+        return connections.SnowflakeConnectionManager.get_result_from_cursor(cursor, limit)
+
+    def test_no_refetch_when_fetch_succeeds(self):
+        cursor = self._cursor([self.ROWS])
+        table = self._get_result(cursor)
+        cursor.query_result.assert_not_called()
+        assert [tuple(row) for row in table.rows] == self.ROWS
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # raised by fetchone() and iteration
+            Exception(CHUNK_ERROR),
+            # raised by fetchall() and fetchmany()
+            snowflake.connector.errors.InterfaceError(
+                msg=f"Failed to convert rows, cause: {CHUNK_ERROR}", errno=252005
+            ),
+        ],
+        ids=["bare_exception", "interface_error_252005"],
+    )
+    def test_refetches_after_chunk_download_error(self, error):
+        cursor = self._cursor([error, self.ROWS])
+        table = self._get_result(cursor)
+        cursor.query_result.assert_called_once_with("01-query")
+        assert cursor.fetchall.call_count == 2
+        assert list(table.column_names) == ["ID", "S"]
+        assert [tuple(row) for row in table.rows] == self.ROWS
+
+    def test_refetch_keeps_the_limit(self):
+        cursor = self._cursor([Exception(self.CHUNK_ERROR), self.ROWS[:1]])
+        table = self._get_result(cursor, limit=1)
+        cursor.query_result.assert_called_once_with("01-query")
+        assert cursor.fetchmany.call_args_list == [call(1), call(1)]
+        assert [tuple(row) for row in table.rows] == self.ROWS[:1]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            snowflake.connector.errors.InterfaceError(
+                msg="Failed to convert rows, cause: year 10000 is out of range", errno=252005
+            ),
+            Exception(
+                "[Snowflake Exception] error getting next batch from stream: External error: "
+                "Failed to decompress gzip chunk data, error code: 22"
+            ),
+            DatabaseError("000604 (57014): SQL execution canceled"),
+        ],
+        ids=["conversion_error", "decompress_error", "canceled"],
+    )
+    def test_other_errors_are_raised_without_refetch(self, error):
+        cursor = self._cursor([error, self.ROWS])
+        with pytest.raises(type(error)) as exc_info:
+            self._get_result(cursor)
+        assert exc_info.value is error
+        cursor.query_result.assert_not_called()
+
+    def test_no_refetch_without_query_id(self):
+        error = Exception(self.CHUNK_ERROR)
+        cursor = self._cursor([error, self.ROWS], sfqid=None)
+        with pytest.raises(Exception) as exc_info:
+            self._get_result(cursor)
+        assert exc_info.value is error
+        cursor.query_result.assert_not_called()
+
+    def test_refetches_only_once(self):
+        second = Exception(self.CHUNK_ERROR)
+        cursor = self._cursor([Exception(self.CHUNK_ERROR), second, self.ROWS])
+        with pytest.raises(Exception) as exc_info:
+            self._get_result(cursor)
+        assert exc_info.value is second
+        cursor.query_result.assert_called_once_with("01-query")
+        assert cursor.fetchall.call_count == 2

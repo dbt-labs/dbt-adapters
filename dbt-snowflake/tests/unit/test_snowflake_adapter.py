@@ -26,7 +26,11 @@ from .utils import (
     mock_connection,
     TestAdapterConversions,
     load_internal_manifest_macros,
+    ignore_connector_4_http_error_warnings,
 )
+
+# the tests patch the connector's major version to 4
+pytestmark = ignore_connector_4_http_error_warnings
 
 
 class TestSnowflakeAdapter(unittest.TestCase):
@@ -397,6 +401,8 @@ class TestSnowflakeAdapter(unittest.TestCase):
             "ocsp_root_certs_dict_lock_timeout",
         ):
             self.assertNotIn(key, kwargs)
+        # pinned so 5.x doesn't warn that its default will change
+        self.assertIs(kwargs["enable_server_session_keep_alive_auto_detection"], True)
 
     def test_revocation_checks_use_crl_on_connector_5(self):
         self.connector_major_version.return_value = 5
@@ -423,9 +429,31 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
                     crl_check_mode="ADVISORY",
+                    enable_server_session_keep_alive_auto_detection=True,
                 ),
             ]
         )
+
+    def test_dotted_account_is_passed_unchanged_on_connector_4(self):
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account.us-east-1")
+        self.assertNotIn("host", kwargs)
+
+    def test_dotted_account_logs_in_like_connector_4_on_connector_5(self):
+        self.connector_major_version.return_value = 5
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account")
+        self.assertEqual(kwargs["host"], "test-account.us-east-1.snowflakecomputing.com")
 
     def test_client_has_query_tag(self):
         self.config.credentials = self.config.credentials.replace(query_tag="test_query_tag")
