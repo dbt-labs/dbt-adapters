@@ -1,0 +1,6 @@
+kind: Features
+body: "Support microbatch concurrency (`concurrent_batches`) for dbt-spark, including Iceberg and Delta tables. Each batch now uses its own temp view so concurrent batches cannot overwrite each other's partitions. Hudi microbatch models must set `concurrent_batches` explicitly, since Hudi's default single-writer mode does not support concurrent writes."
+time: 2026-11-06T14:00:00.000000+01:00
+custom:
+    Author: nicor88
+    Issue: "2292"

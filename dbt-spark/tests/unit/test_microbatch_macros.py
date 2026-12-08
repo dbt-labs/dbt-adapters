@@ -94,7 +94,7 @@ def macros(env, context):
     )
     loaded = {
         name: env.get_template(f"materializations/incremental/{name}.sql", globals=context).module
-        for name in ("strategies", "validate")
+        for name in ("strategies", "validate", "tmp_relation")
     }
     context["get_insert_overwrite_sql"] = lambda *a: _call(
         loaded["strategies"], "get_insert_overwrite_sql", *a
@@ -119,6 +119,44 @@ def _microbatch_sql(macros, source, target, existing):
             None,
         )
     )
+
+
+# --- temp relation per batch -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "batch_id, expected",
+    [
+        ("20200102", "my_model__dbt_tmp_20200102"),  # daily batch
+        ("2020010213", "my_model__dbt_tmp_2020010213"),  # hourly batch
+        ("202001", "my_model__dbt_tmp_202001"),  # monthly batch
+    ],
+)
+def test_tmp_relation_is_unique_per_batch(macros, model, batch_id, expected):
+    model.batch = mock.Mock(id=batch_id)
+    tmp = _call(
+        macros["tmp_relation"], "dbt_spark_get_incremental_tmp_relation", _relation(), "sql"
+    )
+    assert tmp.render() == expected
+
+
+def test_tmp_relations_of_concurrent_batches_do_not_collide(macros, model):
+    names = set()
+    for batch_id in ("20200101", "20200102", "20200103"):
+        model.batch = mock.Mock(id=batch_id)
+        tmp = _call(
+            macros["tmp_relation"], "dbt_spark_get_incremental_tmp_relation", _relation(), "sql"
+        )
+        names.add(tmp.render())
+    assert len(names) == 3
+
+
+def test_tmp_relation_for_iceberg_model_is_a_plain_view(macros, model):
+    # the temp relation is a session view, never an Iceberg table in the catalog
+    model.batch = mock.Mock(id="20200102")
+    target = _relation(is_iceberg=True)
+    tmp = _call(macros["tmp_relation"], "dbt_spark_get_incremental_tmp_relation", target, "sql")
+    assert tmp.render() == "my_model__dbt_tmp_20200102"
 
 
 # --- microbatch strategy SQL -------------------------------------------------
@@ -213,3 +251,36 @@ def test_microbatch_trusts_relation_metadata_over_config(macros, config):
     source = _relation("my_model__dbt_tmp_20200102").include(database=False, schema=False)
     sql = _microbatch_sql(macros, source, target, existing=target)
     assert sql.startswith("insert overwrite table analytics.my_model partition (date_day)")
+
+
+# --- concurrency guard per file format ---------------------------------------
+
+
+def _validate_concurrency(macros, strategy, file_format):
+    return _call(
+        macros["validate"], "dbt_spark_validate_microbatch_concurrency", strategy, file_format
+    )
+
+
+@pytest.mark.parametrize("file_format", ["parquet", "delta", "iceberg"])
+def test_concurrent_batches_default_is_allowed(macros, file_format):
+    # dbt-core may run these batches concurrently: each batch overwrites only its own
+    # partitions, which parquet (Hive), Delta and Iceberg handle safely
+    _validate_concurrency(macros, "microbatch", file_format)
+
+
+def test_hudi_microbatch_requires_explicit_concurrent_batches(macros):
+    with pytest.raises(_CompilerError, match="must set `concurrent_batches` explicitly"):
+        _validate_concurrency(macros, "microbatch", "hudi")
+
+
+@pytest.mark.parametrize("concurrent_batches", [False, True])
+def test_hudi_microbatch_with_explicit_concurrent_batches(macros, config, concurrent_batches):
+    # false: batches run sequentially; true: the user has configured Hudi OCC
+    config["concurrent_batches"] = concurrent_batches
+    _validate_concurrency(macros, "microbatch", "hudi")
+
+
+@pytest.mark.parametrize("strategy", ["append", "merge", "insert_overwrite"])
+def test_hudi_other_strategies_are_not_affected(macros, strategy):
+    _validate_concurrency(macros, strategy, "hudi")

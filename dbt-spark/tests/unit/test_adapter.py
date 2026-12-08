@@ -970,6 +970,39 @@ class TestGetColumnsForCatalogIcebergFallback(unittest.TestCase):
         self.assertEqual(result, [])
 
 
+def test_supports_microbatch_concurrency(target_thrift):
+    from dbt.adapters.capability import Capability
+
+    adapter = SparkAdapter(target_thrift, get_context("spawn"))
+    assert adapter.supports(Capability.MicrobatchConcurrency)
+
+
+def test_microbatch_concurrency_is_fully_supported(target_thrift):
+    from dbt.adapters.capability import Capability, Support
+
+    adapter = SparkAdapter(target_thrift, get_context("spawn"))
+    assert adapter.capabilities()[Capability.MicrobatchConcurrency].support == Support.Full
+
+
+@pytest.mark.parametrize(
+    "capability",
+    [
+        "SchemaMetadataByRelations",
+        "TableLastModifiedMetadata",
+        "TableLastModifiedMetadataBatch",
+        "GetCatalogForSingleRelation",
+        "CatalogsV2",
+    ],
+)
+def test_only_microbatch_concurrency_capability_is_claimed(target_thrift, capability):
+    # declaring a capability makes dbt-core take a different code path, so guard
+    # against claiming ones dbt-spark does not implement
+    from dbt.adapters.capability import Capability
+
+    adapter = SparkAdapter(target_thrift, get_context("spawn"))
+    assert not adapter.supports(Capability(capability))
+
+
 # `show table extended` output for an Iceberg table created through
 # SparkSessionCatalog over a Hive metastore (captured from Spark 3.1 + Iceberg 1.3):
 # the provider is reported as `hive`, the Iceberg marker is a table property.

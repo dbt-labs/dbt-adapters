@@ -6,6 +6,7 @@
 
   {%- set file_format = dbt_spark_validate_get_file_format(raw_file_format) -%}
   {%- set strategy = dbt_spark_validate_get_incremental_strategy(raw_strategy, file_format) -%}
+  {%- do dbt_spark_validate_microbatch_concurrency(strategy, file_format) -%}
 
   {#-- Set vars --#}
 
@@ -16,12 +17,7 @@
   {%- set incremental_predicates = config.get('predicates', none) or config.get('incremental_predicates', none) -%}
   {%- set target_relation = this -%}
   {%- set existing_relation = load_relation(this) -%}
-  {% set tmp_relation = this.incorporate(path = {"identifier": this.identifier ~ '__dbt_tmp'}) -%}
-
-  {#-- for SQL model we will create temp view that doesn't have database and schema --#}
-  {%- if language == 'sql'-%}
-    {%- set tmp_relation = tmp_relation.include(database=false, schema=false) -%}
-  {%- endif -%}
+  {%- set tmp_relation = dbt_spark_get_incremental_tmp_relation(this, language) -%}
 
   {#-- Set Overwrite Mode --#}
   {%- if strategy in ['insert_overwrite', 'microbatch'] and partition_by -%}
