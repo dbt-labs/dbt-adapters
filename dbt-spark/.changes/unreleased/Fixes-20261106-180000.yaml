@@ -3,4 +3,4 @@ body: "Detect Iceberg tables registered in a Hive metastore (reported as `Provid
 time: 2026-11-06T18:00:00.000000+01:00
 custom:
     Author: nicor88
-    Issue: "2292"
+    Issue: "2387"
