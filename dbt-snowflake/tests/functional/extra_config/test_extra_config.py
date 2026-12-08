@@ -99,6 +99,7 @@ select 1 as id
 _DDL_MODELS_VIEW_TAG_AND_ROW_ACCESS_POLICY = """view_tag_and_row_access_policy with row access policy always_true on (id) with tag (tag_name = 'tag_value') as"""
 
 # Incremental model templates
+# These models only run once, so their table is created with plain CREATE (no OR REPLACE).
 _MODELS_INCREMENTAL_ROW_ACCESS_POLICY = """
 {{ config(
     materialized = 'incremental',
