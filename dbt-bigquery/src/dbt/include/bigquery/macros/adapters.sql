@@ -159,6 +159,27 @@
   {% do adapter.update_columns(relation, column_dict) %}
 {% endmacro %}
 
+{% macro apply_row_access_policies(relation) %}
+  {{ return(adapter.dispatch('apply_row_access_policies', 'dbt')(relation)) }}
+{% endmacro %}
+
+{% macro bigquery__apply_row_access_policies(relation) %}
+  {%- set row_access_policies = config.get('row_access_policies', none) -%}
+  {%- if row_access_policies is not none -%}
+    {% do adapter.apply_row_access_policies(relation, row_access_policies) %}
+  {%- endif -%}
+{% endmacro %}
+
+{% macro bigquery__reject_row_access_policies(materialization_name) %}
+  {%- if config.get('row_access_policies', none) is not none -%}
+    {{ exceptions.raise_compiler_error(
+        "row_access_policies is only supported on table and incremental models, not on "
+        ~ materialization_name ~ " models. BigQuery views already apply the row access "
+        ~ "policies of the tables they read from."
+    ) }}
+  {%- endif -%}
+{% endmacro %}
+
 {% macro bigquery__alter_relation_add_columns(relation, add_columns) %}
 
   {% set sql -%}

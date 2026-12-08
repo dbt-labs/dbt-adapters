@@ -95,6 +95,7 @@ from dbt.adapters.bigquery.relation_configs import (
     BigQueryBaseRelationConfig,
     BigQueryMaterializedViewConfig,
     PartitionConfig,
+    RowAccessPolicyConfig,
 )
 from dbt.adapters.bigquery.utility import quote_identifier, sql_escape
 
@@ -192,6 +193,7 @@ class BigqueryConfig(AdapterConfig):
     enable_change_history: Optional[bool] = None
     job_execution_timeout_seconds: Optional[int] = None
     reservation: Optional[str] = None
+    row_access_policies: Optional[List[Dict[str, Any]]] = None
 
 
 class BigQueryAdapter(BaseAdapter):
@@ -868,6 +870,54 @@ class BigQueryAdapter(BaseAdapter):
         table = client.get_table(table_ref)
         table.description = description
         client.update_table(table, ["description"])
+
+    @available.parse_none
+    def apply_row_access_policies(self, relation, raw_policies) -> None:
+        """Reconcile a table's row access policies with the `row_access_policies` config.
+
+        When the config is not set, existing policies are left alone. When it is set
+        (including an empty list), dbt owns the full set of policies on the table:
+
+        1. Every declared policy is applied with CREATE OR REPLACE, which is atomic,
+           so the table never passes through a state with no policy.
+        2. Existing policies that are no longer declared are dropped afterwards. An
+           empty list uses DROP ALL, because BigQuery refuses to drop a table's last
+           policy with DROP ROW ACCESS POLICY.
+
+        BigQuery drops all policies on CREATE OR REPLACE TABLE and WRITE_TRUNCATE
+        jobs, so this runs after every table and incremental build.
+        """
+        desired = RowAccessPolicyConfig.parse_list(raw_policies)
+        if desired is None:
+            return
+
+        existing = self._list_row_access_policy_names(relation)
+
+        for policy in desired:
+            self.connections.raw_execute(policy.create_or_replace_sql(relation))
+
+        desired_names = {policy.name.lower() for policy in desired}
+        stale = [name for name in existing if name.lower() not in desired_names]
+        if not stale:
+            return
+
+        if not desired:
+            self.connections.raw_execute(f"DROP ALL ROW ACCESS POLICIES ON {relation}")
+        else:
+            for name in stale:
+                self.connections.raw_execute(
+                    f"DROP ROW ACCESS POLICY IF EXISTS `{name}` ON {relation}"
+                )
+
+    def _list_row_access_policy_names(self, relation) -> List[str]:
+        sql = (
+            "SELECT row_access_policy_name "
+            f"FROM `{relation.database}`.`{relation.schema}`.INFORMATION_SCHEMA.ROW_ACCESS_POLICIES "
+            f"WHERE table_name = '{sql_escape(relation.identifier)}' "
+            "ORDER BY row_access_policy_name"
+        )
+        _, iterator = self.connections.raw_execute(sql)
+        return [row[0] for row in iterator]
 
     @available.parse_none
     @record_function(

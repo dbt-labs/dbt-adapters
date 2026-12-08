@@ -41,6 +41,8 @@
 
   {% do persist_docs(target_relation, model) %}
 
+  {% do apply_row_access_policies(target_relation) %}
+
   {{ return({'relations': [target_relation]}) }}
 
 {% endmaterialization %}
