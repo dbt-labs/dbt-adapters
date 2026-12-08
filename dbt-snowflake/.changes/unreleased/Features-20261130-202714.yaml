@@ -1,0 +1,6 @@
+kind: Features
+body: Add `on_cluster_by_change` config (`ignore`, `warn`, `fail` or `alter`) for incremental models whose `cluster_by` no longer matches the existing table's clustering key
+time: 2026-11-30T20:27:14.000000-05:00
+custom:
+    Author: sha2fiddy
+    Issue: "1107"
