@@ -26,7 +26,11 @@ from .utils import (
     mock_connection,
     TestAdapterConversions,
     load_internal_manifest_macros,
+    ignore_connector_4_http_error_warnings,
 )
+
+# the tests patch the connector's major version to 4
+pytestmark = ignore_connector_4_http_error_warnings
 
 
 class TestSnowflakeAdapter(unittest.TestCase):
@@ -69,6 +73,18 @@ class TestSnowflakeAdapter(unittest.TestCase):
         self.patcher = mock.patch("dbt.adapters.snowflake.connections.snowflake.connector.connect")
         self.snowflake = self.patcher.start()
         self.snowflake.connect.cursor.return_value = mock.MagicMock(sfqid="42")
+        # the revocation check arguments depend on the connector's major version; the expected
+        # `connect()` calls below are for 4.x unless a test says otherwise
+        self.connector_version_patcher = mock.patch(
+            "dbt.adapters.snowflake.connections._connector_major_version", return_value=4
+        )
+        self.connector_major_version = self.connector_version_patcher.start()
+        # (major, 3) unless a test overrides it
+        self.connector_full_version_patcher = mock.patch(
+            "dbt.adapters.snowflake.connections._connector_version",
+            side_effect=lambda: (self.connector_major_version.return_value, 3),
+        )
+        self.connector_version = self.connector_full_version_patcher.start()
 
         # Create the Manifest.state_check patcher
         @mock.patch("dbt.parser.manifest.ManifestLoader.build_manifest_state_check")
@@ -105,7 +121,13 @@ class TestSnowflakeAdapter(unittest.TestCase):
         self.adapter.cleanup_connections()
         self.qh_patch.stop()
         self.patcher.stop()
+        self.connector_version_patcher.stop()
+        self.connector_full_version_patcher.stop()
         self.load_state_check.stop()
+
+    def test_fail_on_unexpected_existing_relation_flag_defaults_on(self):
+        flag = self.adapter.behavior.snowflake_fail_on_unexpected_existing_relation
+        self.assertTrue(flag.no_warn)
 
     def test_quoting_on_drop_schema(self):
         relation = SnowflakeAdapter.Relation.create(
@@ -294,11 +316,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key=None,
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 ),
             ]
         )
@@ -329,14 +351,137 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key=None,
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=None,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
+        # `reuse_connections` stays None with keep-alive on, and must not reach the
+        # connector: snowflake-connector-python 5.x rejects a None option (#2293)
+        self.assertIsNone(conn.credentials.reuse_connections)
+        self.assertNotIn("reuse_connections", self.snowflake.call_args.kwargs)
+
+    def test_revocation_check_mode_enabled_uses_fail_closed_ocsp_on_connector_4(self):
+        self.config.credentials = self.config.credentials.replace(revocation_check_mode="ENABLED")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        self.snowflake.assert_not_called()
+        conn.handle
+        self.snowflake.assert_has_calls(
+            [
+                mock.call(
+                    account="test-account",
+                    autocommit=True,
+                    client_session_keep_alive=False,
+                    database="test_database",
+                    role=None,
+                    schema="public",
+                    user="test_user",
+                    warehouse="test_warehouse",
+                    private_key=None,
+                    application="dbt",
+                    disable_ocsp_checks=False,
+                    platform_detection_timeout_seconds=0.0,
+                    session_parameters={},
+                    ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=False,
+                ),
+            ]
+        )
+
+    def test_no_revocation_args_by_default_on_connector_5(self):
+        self.connector_major_version.return_value = 5
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        # CRL checks are opt-in on 5.x, and it has no OCSP, so no revocation options are sent
+        kwargs = self.snowflake.call_args.kwargs
+        for key in (
+            "crl_check_mode",
+            "disable_ocsp_checks",
+            "insecure_mode",
+            "ocsp_fail_open",
+            "ocsp_root_certs_dict_lock_timeout",
+        ):
+            self.assertNotIn(key, kwargs)
+        # pinned so 5.x doesn't warn that its default will change
+        self.assertIs(kwargs["enable_server_session_keep_alive_auto_detection"], True)
+
+    def test_revocation_checks_use_crl_on_connector_5(self):
+        self.connector_major_version.return_value = 5
+        self.config.credentials = self.config.credentials.replace(revocation_check_mode="ADVISORY")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        self.snowflake.assert_not_called()
+        conn.handle
+        # no OCSP options: connector 5.x has no OCSP and only checks CRLs
+        self.snowflake.assert_has_calls(
+            [
+                mock.call(
+                    account="test-account",
+                    autocommit=True,
+                    client_session_keep_alive=False,
+                    database="test_database",
+                    role=None,
+                    schema="public",
+                    user="test_user",
+                    warehouse="test_warehouse",
+                    private_key=None,
+                    application="dbt",
+                    platform_detection_timeout_seconds=0.0,
+                    session_parameters={},
+                    crl_check_mode="ADVISORY",
+                    enable_server_session_keep_alive_auto_detection=True,
+                    retry_max_attempts=15,
+                    retry_backoff_jitter="none",
+                ),
+            ]
+        )
+
+    def test_retry_args_on_connector_5_3(self):
+        self.connector_major_version.return_value = 5
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["retry_max_attempts"], 15)
+        self.assertEqual(kwargs["retry_backoff_jitter"], "none")
+
+    def test_no_retry_args_on_connector_5_2(self):
+        self.connector_major_version.return_value = 5
+        self.connector_version.side_effect = lambda: (5, 2)
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertNotIn("retry_max_attempts", kwargs)
+        self.assertNotIn("retry_backoff_jitter", kwargs)
+
+    def test_dotted_account_is_passed_unchanged_on_connector_4(self):
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account.us-east-1")
+        self.assertNotIn("host", kwargs)
+
+    def test_dotted_account_logs_in_like_connector_4_on_connector_5(self):
+        self.connector_major_version.return_value = 5
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account")
+        self.assertEqual(kwargs["host"], "test-account.us-east-1.snowflakecomputing.com")
 
     def test_client_has_query_tag(self):
         self.config.credentials = self.config.credentials.replace(query_tag="test_query_tag")
@@ -355,14 +500,14 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     role=None,
                     schema="public",
                     user="test_user",
-                    reuse_connections=True,
                     warehouse="test_warehouse",
                     private_key=None,
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={"QUERY_TAG": "test_query_tag"},
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -395,11 +540,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key=None,
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -431,11 +576,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     application="dbt",
                     client_request_mfa_token=True,
                     client_store_temporary_credential=True,
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -463,11 +608,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     application="dbt",
                     client_request_mfa_token=True,
                     client_store_temporary_credential=True,
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -499,11 +644,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     application="dbt",
                     client_request_mfa_token=True,
                     client_store_temporary_credential=True,
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -535,11 +680,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key="test_key",
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -571,11 +716,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key="test_key",
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -605,11 +750,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     application="dbt",
                     client_request_mfa_token=True,
                     client_store_temporary_credential=True,
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -637,11 +782,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key=None,
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={"QUERY_TAG": "test_query_tag"},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -668,14 +813,18 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key=None,
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
+        # dbt still pools connections (see `SnowflakeConnectionManager.release`), but
+        # `reuse_connections` is not a connector option, so it is never passed to it
+        self.assertTrue(conn.credentials.reuse_connections)
+        self.assertNotIn("reuse_connections", self.snowflake.call_args.kwargs)
 
     @mock.patch(
         "dbt.adapters.snowflake.SnowflakeCredentials._get_private_key", return_value="test_key"
@@ -704,11 +853,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key="test_key",
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
@@ -742,11 +891,11 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     warehouse="test_warehouse",
                     private_key="test_key",
                     application="dbt",
-                    insecure_mode=False,
+                    disable_ocsp_checks=False,
                     platform_detection_timeout_seconds=0.0,
                     session_parameters={},
-                    reuse_connections=True,
                     ocsp_root_certs_dict_lock_timeout=10,
+                    ocsp_fail_open=True,
                 )
             ]
         )
