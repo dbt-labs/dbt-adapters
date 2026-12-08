@@ -395,6 +395,55 @@ class TestSnowflakeCredentialsLogoutArgs:
             assert creds.logout_args() == expected_args
 
 
+class TestSnowflakeCredentialsRetryArgs:
+    @pytest.mark.parametrize(
+        "connector_version,expected_args",
+        [
+            ((4, 8), {}),
+            ((5, 0), {}),
+            ((5, 2), {}),
+            ((5, 3), {"retry_max_attempts": 15, "retry_backoff_jitter": "none"}),
+            ((5, 10), {"retry_max_attempts": 15, "retry_backoff_jitter": "none"}),
+        ],
+    )
+    def test_retry_args(self, connector_version, expected_args):
+        creds = connections.SnowflakeCredentials(
+            account="test_account",
+            user="test_user",
+            password="test_password",
+            database="test_db",
+            schema="test_schema",
+        )
+        with patch.object(connections, "_connector_version", return_value=connector_version):
+            assert creds.retry_args() == expected_args
+
+    def test_retry_args_return_a_copy(self):
+        creds = connections.SnowflakeCredentials(
+            account="test_account", user="test_user", database="test_db", schema="test_schema"
+        )
+        with patch.object(connections, "_connector_version", return_value=(5, 3)):
+            creds.retry_args()["retry_max_attempts"] = 1
+            assert creds.retry_args()["retry_max_attempts"] == 15
+
+    @pytest.mark.parametrize(
+        "version,expected",
+        [
+            ("4.8.1", (4, 8)),
+            ("5.0.0rc5", (5, 0)),
+            ("5.3.0", (5, 3)),
+            ("5.10.2", (5, 10)),
+            ("5.4rc1", (5, 4)),
+            ("5.4b1", (5, 4)),
+            ("5.4.dev0", (5, 4)),
+            ("6", (6, 0)),
+            ("unknown", (0, 0)),
+        ],
+    )
+    def test_connector_version_reads_major_and_minor(self, version, expected):
+        with patch.object(connections.snowflake.connector, "__version__", version):
+            assert connections._connector_version() == expected
+
+
 class TestSnowflakeCredentialsAccountArgs:
     """account_args() passes connector 5.x the account name that 4.x logs in with"""
 

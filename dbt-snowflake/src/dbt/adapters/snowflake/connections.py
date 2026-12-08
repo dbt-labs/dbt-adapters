@@ -111,6 +111,14 @@ def _connector_major_version() -> int:
     return int(snowflake.connector.__version__.split(".")[0])
 
 
+def _connector_version() -> Tuple[int, int]:
+    """(major, minor) of the installed connector. "5.4rc1" gives (5, 4), "6" gives (6, 0)."""
+    match = re.match(r"(\d+)(?:\.(\d+))?", snowflake.connector.__version__)
+    if match is None:
+        return 0, 0
+    return int(match.group(1)), int(match.group(2) or 0)
+
+
 # Connector 4.x raises these when an HTTP request made while connecting runs out of retries.
 # Connector 5.x never raises them and only keeps them as deprecated aliases: touching one emits
 # a DeprecationWarning, and a future release may remove them. So they are looked up by name,
@@ -130,6 +138,10 @@ _CONNECTOR_4_HTTP_ERRORS = (
 # or inside InterfaceError 252005 "Failed to convert rows". The connector's other chunk errors
 # (decode, decompress, too large) are deterministic, so fetching again would not help them.
 _CHUNK_DOWNLOAD_COMMUNICATION_ERROR = "Failed to communicate with Snowflake to get chunk data"
+
+# Connector 5.x stops an HTTP request after 6 attempts, so a short HTTP 503 outage fails the
+# query. 5.3 also uses this limit for result downloads (up to 30s each), so keep it low.
+_CONNECTOR_5_3_RETRY_ARGS = {"retry_max_attempts": 15, "retry_backoff_jitter": "none"}
 
 
 # The statements dbt issues, with snowflake_fail_on_unexpected_existing_relation enabled, for an
@@ -347,6 +359,13 @@ class SnowflakeCredentials(Credentials):
         """
         if _connector_major_version() >= 5:
             return {"enable_server_session_keep_alive_auto_detection": True}
+        return {}
+
+    def retry_args(self) -> Dict[str, Any]:
+        """HTTP retry arguments, only on 5.3+: 4.x does not have them, and 5.0 to 5.2 would
+        also retry TLS certificate errors."""
+        if _connector_version() >= (5, 3):
+            return dict(_CONNECTOR_5_3_RETRY_ARGS)
         return {}
 
     def revocation_check_args(self) -> Dict[str, Any]:
@@ -673,6 +692,7 @@ class SnowflakeConnectionManager(SQLConnectionManager):
                     **creds.account_args(),
                     **creds.revocation_check_args(),
                     **creds.logout_args(),
+                    **creds.retry_args(),
                     **creds.auth_args(),
                 )
 
