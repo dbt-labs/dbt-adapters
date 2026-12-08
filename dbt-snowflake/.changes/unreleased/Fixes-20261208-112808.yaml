@@ -1,0 +1,6 @@
+kind: Fixes
+body: On snowflake-connector-python 5.3 and later, retry an HTTP request up to 15 times instead of 6, so that a short Snowflake outage (HTTP 503) does not fail the query.
+time: 2026-12-08T11:28:08.166577+05:30
+custom:
+    Author: tauhid621
+    Issue: TBD
