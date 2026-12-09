@@ -96,7 +96,7 @@ from dbt.adapters.bigquery.relation_configs import (
     BigQueryMaterializedViewConfig,
     PartitionConfig,
 )
-from dbt.adapters.bigquery.utility import sql_escape
+from dbt.adapters.bigquery.utility import quote_identifier, sql_escape
 
 from dbt.adapters.bigquery.struct_utils import (
     build_nested_additions,
@@ -441,17 +441,38 @@ class BigQueryAdapter(BaseAdapter):
         # the implementation of list_relations for other adapters
         try:
             table_relations = [self._bq_table_to_relation(table) for table in all_tables]  # type: ignore[misc]
+        except google.api_core.exceptions.NotFound:
+            return []
+        except google.api_core.exceptions.Forbidden as exc:
+            self._warn_list_relations_forbidden(dataset_ref, "tables", exc)
+            return []
+
+        # Listing routines needs a separate permission (bigquery.routines.list), so a
+        # denial here must not discard the tables that were listed successfully.
+        try:
             function_relations = [
                 relation
                 for routine in all_routines
                 if (relation := self._bq_routine_to_relation(routine)) is not None
             ]  # type: ignore[misc]
-            return table_relations + function_relations  # type: ignore[return-value]
         except google.api_core.exceptions.NotFound:
             return []
         except google.api_core.exceptions.Forbidden as exc:
-            logger.debug("list_relations_without_caching error: {}".format(str(exc)))
-            return []
+            self._warn_list_relations_forbidden(dataset_ref, "routines", exc)
+            return table_relations  # type: ignore[return-value]
+
+        return table_relations + function_relations  # type: ignore[return-value]
+
+    @staticmethod
+    def _warn_list_relations_forbidden(dataset_ref, kind: str, exc: Exception) -> None:
+        # A denied listing is not the same as an empty dataset: dbt treats every relation
+        # in the dataset as missing, so say so instead of failing silently.
+        logger.warning(
+            f"Permission denied listing {kind} in dataset "
+            f"'{dataset_ref.project}.{dataset_ref.dataset_id}'; dbt will treat it as having "
+            f"no {kind}, which can cause models to be rebuilt instead of updated. "
+            f"Grant the required BigQuery permission to fix this. Error: {exc}"
+        )
 
     def get_relation(
         self, database: str, schema: str, identifier: str
@@ -510,7 +531,7 @@ class BigQueryAdapter(BaseAdapter):
 
     @classmethod
     def quote(cls, identifier: str) -> str:
-        return "`{}`".format(identifier)
+        return quote_identifier(identifier)
 
     @classmethod
     def convert_text_type(cls, agate_table: "agate.Table", col_idx: int) -> str:
@@ -724,12 +745,16 @@ class BigQueryAdapter(BaseAdapter):
         """
         Check if the actual and configured clustering columns for a table
         are a match. BigQuery tables can be replaced if clustering columns
-        match exactly.
+        match exactly. Names are compared case-insensitively because BigQuery
+        column identifiers are not case-sensitive, and surrounding backticks are
+        stripped because BigQuery reports clustering fields unquoted.
         """
         if isinstance(conf_cluster, str):
             conf_cluster = [conf_cluster]
 
-        return table.clustering_fields == conf_cluster
+        return [c.strip("`").lower() for c in (table.clustering_fields or [])] == [
+            c.strip("`").lower() for c in (conf_cluster or [])
+        ]
 
     @available.parse(lambda *a, **k: True)
     @record_function(
