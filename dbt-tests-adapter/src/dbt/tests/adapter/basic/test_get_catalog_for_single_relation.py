@@ -47,7 +47,7 @@ class BaseGetCatalogForSingleRelation:
         )
 
     @pytest.fixture(scope="class")
-    def expected_catalog_my_model(self, project):
+    def expected_catalog_my_view_model(self, project):
         raise NotImplementedError(
             "To use this test, please implement `get_catalog_for_single_relation`, inherited from `SQLAdapter`."
         )
