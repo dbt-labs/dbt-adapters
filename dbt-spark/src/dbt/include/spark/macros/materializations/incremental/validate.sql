@@ -48,3 +48,23 @@
 
   {% do return(raw_strategy) %}
 {% endmacro %}
+
+
+{% macro dbt_spark_validate_microbatch_concurrency(strategy, file_format) %}
+  {#-- dbt-core runs microbatch batches concurrently unless `concurrent_batches` is false or
+       the model references {{ this }}. Hudi's default single-writer mode does not support
+       concurrent writers: overlapping commits fail and leave the timeline unreadable for
+       later writes. Hudi models must therefore choose explicitly. --#}
+  {% set hudi_concurrent_batches_msg -%}
+    Microbatch models with file_format 'hudi' must set `concurrent_batches` explicitly.
+    Hudi's default single-writer mode does not support concurrent writes, so batches
+    running in parallel would fail and leave the table's timeline unusable.
+    Set `concurrent_batches=false`, or configure Hudi optimistic concurrency control
+    (`hoodie.write.concurrency.mode=optimistic_concurrency_control` with a lock provider)
+    and set `concurrent_batches=true`.
+  {%- endset %}
+
+  {% if strategy == 'microbatch' and file_format == 'hudi' and config.get('concurrent_batches') is none %}
+    {% do exceptions.raise_compiler_error(hudi_concurrent_batches_msg) %}
+  {% endif %}
+{% endmacro %}
