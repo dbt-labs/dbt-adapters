@@ -28,9 +28,17 @@ from {{{{ ref('input_model') }}}}
 """
 
 
-@pytest.mark.skip_profile(
-    "databricks_http_cluster", "databricks_sql_endpoint", "spark_session", "spark_http_odbc"
+# Iceberg is only installed in the apache_spark test container
+_ICEBERG_SKIPPED_PROFILES = (
+    "databricks_cluster",
+    "databricks_http_cluster",
+    "databricks_sql_endpoint",
+    "spark_session",
+    "spark_http_odbc",
 )
+
+
+@pytest.mark.skip_profile(*_ICEBERG_SKIPPED_PROFILES)
 class TestMicrobatchIceberg(BaseMicrobatch):
     """Iceberg tables registered in the Hive metastore through SparkSessionCatalog."""
 
@@ -39,9 +47,7 @@ class TestMicrobatchIceberg(BaseMicrobatch):
         return _microbatch_model_iceberg_sql.format(partition_by="['date_day']")
 
 
-@pytest.mark.skip_profile(
-    "databricks_http_cluster", "databricks_sql_endpoint", "spark_session", "spark_http_odbc"
-)
+@pytest.mark.skip_profile(*_ICEBERG_SKIPPED_PROFILES)
 class TestMicrobatchIcebergPartitionTransform(BaseMicrobatch):
     """Iceberg hidden partitioning: the Hive-style `partition (...)` clause would fail."""
 
