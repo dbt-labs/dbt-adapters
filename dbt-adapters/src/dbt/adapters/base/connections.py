@@ -1,4 +1,5 @@
 import abc
+from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
 from time import sleep
@@ -53,6 +54,9 @@ if TYPE_CHECKING:
 
 
 SleepTime = Union[int, float]  # As taken by time.sleep.
+
+# upper bound on the threads used to close the connections left open at the end of an invocation
+CLEANUP_MAX_WORKERS = 128
 AdapterHandle = Any  # Adapter connection handle objects can be any class.
 
 
@@ -301,15 +305,50 @@ class BaseConnectionManager(metaclass=abc.ABCMeta):
 
     def cleanup_all(self) -> None:
         with self.lock:
+            open_connections: List[Connection] = []
             for connection in self.thread_connections.values():
                 if connection.state not in {"closed", "init"}:
                     fire_event(ConnectionLeftOpenInCleanup(conn_name=cast_to_str(connection.name)))
+                    open_connections.append(connection)
                 else:
                     fire_event(ConnectionClosedInCleanup(conn_name=cast_to_str(connection.name)))
-                self.close(connection)
+
+            errors = self._close_connections(open_connections)
 
             # garbage collect these connections
             self.thread_connections.clear()
+
+        if errors:
+            raise errors[0]
+
+    def _close_connections(self, connections: List[Connection]) -> List[Exception]:
+        """Close the given connections and return the errors raised while doing so.
+
+        Closing a connection is usually a network round trip, so the connections are
+        closed concurrently. Closing them one at a time makes the end of an invocation
+        scale linearly with the number of connections left open, which can be as many
+        as the number of threads.
+        """
+        errors: List[Exception] = []
+
+        def close(connection: Connection) -> None:
+            try:
+                self.close(connection)
+            except Exception as exc:
+                errors.append(exc)
+
+        if len(connections) <= 1:
+            for connection in connections:
+                close(connection)
+            return errors
+
+        max_workers = min(len(connections), CLEANUP_MAX_WORKERS)
+        with ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix="dbt-connection-cleanup"
+        ) as executor:
+            # consume the iterator so that every close has finished before we return
+            list(executor.map(close, connections))
+        return errors
 
     @abc.abstractmethod
     def begin(self) -> None:
