@@ -7,6 +7,7 @@ from dbt.tests.adapter.functions.files import MY_UDF_PYTHON, MY_UDF_PYTHON_WITH_
 from dbt.tests.adapter.functions.test_udfs import (
     UDFsBasic,
     CanFindScalarFunctionRelation,
+    DeferUsesFunctionInTarget,
     DeterministicUDF,
     StableUDF,
     NonDeterministicUDF,
@@ -214,6 +215,15 @@ class TestBigqueryDefaultArgsSupportSQLUDFs(SqlUDFDefaultArgSupport):
 
 
 class TestBigqueryCanFindScalarFunctionRelation(CanFindScalarFunctionRelation):
+    @pytest.fixture(scope="class")
+    def functions(self):
+        return {
+            "price_for_xlarge.sql": files.MY_UDF_SQL,
+            "price_for_xlarge.yml": files.MY_UDF_YML,
+        }
+
+
+class TestBigqueryDeferUsesFunctionInTarget(DeferUsesFunctionInTarget):
     @pytest.fixture(scope="class")
     def functions(self):
         return {

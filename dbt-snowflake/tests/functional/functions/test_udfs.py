@@ -19,6 +19,7 @@ from dbt.tests.adapter.functions.test_udfs import (
     PythonUDFDefaultArgSupport,
     PythonUDFVolatilitySupport,
     CanFindScalarFunctionRelation,
+    DeferUsesFunctionInTarget,
     PythonUDFWithPackagesSupported,
 )
 from dbt.tests.util import run_dbt
@@ -118,6 +119,15 @@ class TestSnowflakePythonUDFVolatilitySupport(PythonUDFVolatilitySupport):
 
 
 class TestSnowflakeCanFindScalarFunctionRelation(CanFindScalarFunctionRelation):
+    @pytest.fixture(scope="class")
+    def functions(self):
+        return {
+            "price_for_xlarge.sql": MY_UDF_SQL,
+            "price_for_xlarge.yml": MY_UDF_YML,
+        }
+
+
+class TestSnowflakeDeferUsesFunctionInTarget(DeferUsesFunctionInTarget):
     @pytest.fixture(scope="class")
     def functions(self):
         return {
