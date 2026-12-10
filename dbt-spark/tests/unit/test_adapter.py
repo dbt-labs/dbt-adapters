@@ -968,3 +968,38 @@ class TestGetColumnsForCatalogIcebergFallback(unittest.TestCase):
             result = list(adapter._get_columns_for_catalog(relation))
 
         self.assertEqual(result, [])
+
+
+# `show table extended` output for an Iceberg table created through
+# SparkSessionCatalog over a Hive metastore (captured from Spark 3.1 + Iceberg 1.3):
+# the provider is reported as `hive`, the Iceberg marker is a table property.
+_ICEBERG_IN_HIVE_METASTORE_INFO = (
+    "Database: analytics\nTable: ice\nOwner: dbt\nType: EXTERNAL\nProvider: hive\n"
+    "Table Properties: [current-snapshot-id=3599189271764336036, "
+    'default-partition-spec={"spec-id":0,"fields":[{"name":"ts_day","transform":"day"}]}, '
+    "metadata_location=file:/spark-warehouse/analytics.db/ice/metadata/00000.metadata.json, "
+    "owner=dbt, table_type=ICEBERG, uuid=a6f7194c]\n"
+    "Location: file:/spark-warehouse/analytics.db/ice\n"
+    "InputFormat: org.apache.hadoop.mapred.FileInputFormat\n"
+    "Schema: root\n |-- id: integer (nullable = true)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "information, is_iceberg",
+    [
+        ("Type: MANAGED\nProvider: iceberg\n", True),
+        (_ICEBERG_IN_HIVE_METASTORE_INFO, True),
+        ("Type: MANAGED\nProvider: parquet\n", False),
+        ("Type: MANAGED\nProvider: delta\n", False),
+        # a non-Iceberg table merely mentioning the word in a property value
+        ("Provider: parquet\nTable Properties: [comment=migrated from iceberg]\n", False),
+    ],
+)
+def test_iceberg_detection(target_thrift, information, is_iceberg):
+    adapter = SparkAdapter(target_thrift, get_context("spawn"))
+    rows = [Row(["analytics", "ice", False, information], ["db", "name", "tmp", "info"])]
+    [relation] = adapter._build_spark_relation_list(
+        row_list=rows, relation_info_func=adapter._get_relation_information
+    )
+    assert relation.is_iceberg is is_iceberg
