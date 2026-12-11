@@ -7,6 +7,9 @@
   {%- if adapter.is_s3_tables_database(relation.database) -%}
     {%- do drop_relation_s3_tables(relation) -%}
   {%- elif native_drop and natively_droppable -%}
+    {%- if rel_type == 'iceberg_table' and adapter.is_duckdb_engine() -%}
+      {%- do exceptions.warn('native_drop is set, so ' ~ relation ~ ' is dropped with DROP TABLE, which on the Athena DuckDB engine leaves its data in S3 at ' ~ adapter.get_glue_table_location(relation)) -%}
+    {%- endif -%}
     {%- do drop_relation_sql(relation) -%}
   {%- else -%}
     {%- do drop_relation_glue(relation) -%}
