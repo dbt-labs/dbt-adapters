@@ -4,6 +4,7 @@ from dbt.adapters.athena.utils import (
     clean_sql_comment,
     ellipsis_comment,
     get_chunks,
+    is_duckdb_engine_version,
     is_valid_table_parameter_key,
     stringify_table_parameter_value,
 )
@@ -70,3 +71,19 @@ def test_get_chunks_more_elements_than_chunk():
 )
 def test_ellipsis_comment(max_len, expected):
     assert expected == ellipsis_comment("abc def ghi", max_len=max_len)
+
+
+@pytest.mark.parametrize(
+    "engine_version,expected",
+    [
+        ("DuckDB", True),
+        ("duckdb", False),
+        ("DuckDB engine version 1", False),
+        ("Athena engine version 3", False),
+        ("AUTO", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_duckdb_engine_version(engine_version, expected):
+    assert is_duckdb_engine_version(engine_version) is expected

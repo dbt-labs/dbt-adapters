@@ -7,6 +7,9 @@
   {%- if adapter.is_s3_tables_database(relation.database) -%}
     {%- do drop_relation_s3_tables(relation) -%}
   {%- elif native_drop and natively_droppable -%}
+    {%- if rel_type == 'iceberg_table' and adapter.is_duckdb_engine() -%}
+      {%- do exceptions.warn('native_drop is set, so ' ~ relation ~ ' is dropped with DROP TABLE, which on the Athena DuckDB engine leaves its data in S3 at ' ~ adapter.get_glue_table_location(relation)) -%}
+    {%- endif -%}
     {%- do drop_relation_sql(relation) -%}
   {%- else -%}
     {%- do drop_relation_glue(relation) -%}
@@ -17,6 +20,23 @@
   {%- do log('Dropping relation via Glue and S3 APIs') -%}
   {%- do adapter.clean_up_table(relation) -%}
   {%- do adapter.delete_from_glue_catalog(relation) -%}
+{% endmacro %}
+
+{% macro get_existing_glue_table_type(relation) -%}
+  {%- set table_type = adapter.get_glue_table_type(relation) -%}
+  {%- if table_type is none -%}
+    {% do exceptions.raise_compiler_error(relation ~ ' was not found in the Glue catalog. It may have been dropped while dbt was running.') %}
+  {%- endif -%}
+  {{ return(table_type.value) }}
+{%- endmacro %}
+
+{% macro drop_leftover_relation(relation, target_relation) -%}
+  {%- if adapter.shares_data_with(relation, target_relation) -%}
+    {%- do log('Leftover ' ~ relation ~ ' shares its data with ' ~ target_relation ~ ', removing it from the Glue catalog only') -%}
+    {%- do adapter.delete_from_glue_catalog(relation) -%}
+  {%- else -%}
+    {%- do drop_relation(relation) -%}
+  {%- endif -%}
 {% endmacro %}
 
 {% macro drop_relation_s3_tables(relation) -%}
@@ -36,16 +56,19 @@
     {%- if relation.type == 'view' -%}
       drop {{ relation.type }} if exists {{ relation.render() }}
     {%- else -%}
-      drop {{ relation.type }} if exists {{ relation.render_hive() }}
+      drop {{ relation.type }} if exists {{ relation.render() if adapter.is_duckdb_engine() else relation.render_hive() }}
     {% endif %}
   {%- endcall %}
 {% endmacro %}
 
 {% macro set_table_classification(relation) -%}
-  {%- set format = config.get('format', default='parquet') -%}
-  {% call statement('set_table_classification', auto_begin=False) -%}
-    alter table {{ relation.render_hive() }} set tblproperties ('classification' = '{{ format }}')
-  {%- endcall %}
+  {#- The DuckDB engine has no `set tblproperties`, and sets the classification itself -#}
+  {%- if not adapter.is_duckdb_engine() -%}
+    {%- set format = config.get('format', default='parquet') -%}
+    {% call statement('set_table_classification', auto_begin=False) -%}
+      alter table {{ relation.render_hive() }} set tblproperties ('classification' = '{{ format }}')
+    {%- endcall %}
+  {%- endif -%}
 {%- endmacro %}
 
 {% macro make_temp_relation(base_relation, suffix='__dbt_tmp', temp_schema=none) %}

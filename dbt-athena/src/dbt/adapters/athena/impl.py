@@ -88,6 +88,7 @@ from dbt.adapters.athena.utils import (
     get_catalog_id,
     get_catalog_type,
     get_chunks,
+    is_duckdb_engine_version,
     is_valid_table_parameter_key,
     stringify_table_parameter_value,
 )
@@ -226,6 +227,9 @@ class AthenaAdapter(SQLAdapter):
 
     def __init__(self, config, mp_context: SpawnContext) -> None:
         super().__init__(config, mp_context)
+        self._engine_version_lock = Lock()
+        self._engine_version_detected = False
+        self._engine_version: Optional[str] = None
         # Resolved once via STS and reused (the identity is stable for the run) so we don't
         # call GetCallerIdentity on every _get_data_catalog / relation lookup.
         self._aws_account_id: Optional[str] = None
@@ -375,6 +379,79 @@ class AthenaAdapter(SQLAdapter):
             return output_location is not None and output_location_enforced
         else:
             return False
+
+    @available
+    def get_engine_version(self) -> Optional[str]:
+        """
+        Returns the effective engine version that queries run on, e.g.
+        "Athena engine version 3" or "DuckDB", or None when it can't be determined.
+
+        The engine version is read from the work group ("primary" when none is
+        configured), unless skip_workgroup_check is set. Otherwise, or when the work
+        group can't be read, it is read from the execution of a probe query, unless
+        skip_engine_version_probe is set.
+        """
+        with self._engine_version_lock:
+            if not self._engine_version_detected:
+                self._engine_version = self._detect_engine_version()
+                self._engine_version_detected = True
+            return self._engine_version
+
+    def _detect_engine_version(self) -> Optional[str]:
+        conn = self.connections.get_thread_connection()
+        creds = conn.credentials
+
+        if not creds.skip_workgroup_check:
+            work_group_name = creds.work_group or "primary"
+            try:
+                work_group = self._get_work_group(work_group_name)
+            except ClientError as e:
+                LOGGER.debug(
+                    f"Could not read the engine version of work group {work_group_name}: {e}"
+                )
+            else:
+                engine_version = (
+                    work_group.get("WorkGroup", {})
+                    .get("Configuration", {})
+                    .get("EngineVersion", {})
+                    .get("EffectiveEngineVersion", None)
+                )
+                if engine_version:
+                    return engine_version
+
+        if not creds.skip_engine_version_probe:
+            response, _ = self.execute("select 1")
+            if response.query_id:
+                return self._get_query_engine_version(response.query_id)
+
+        LOGGER.warning(
+            "Could not determine the Athena engine version, assuming Athena engine version 3. "
+            "Unset skip_workgroup_check or skip_engine_version_probe to detect it."
+        )
+        return None
+
+    def _get_query_engine_version(self, query_id: str) -> Optional[str]:
+        conn = self.connections.get_thread_connection()
+        creds = conn.credentials
+        client = conn.handle
+
+        with boto3_client_lock:
+            athena_client = client.session.client(
+                "athena",
+                region_name=client.region_name,
+                config=get_boto3_config(num_retries=creds.effective_num_retries),
+            )
+
+        query_execution = athena_client.get_query_execution(QueryExecutionId=query_id)
+        return (
+            query_execution.get("QueryExecution", {})
+            .get("EngineVersion", {})
+            .get("EffectiveEngineVersion", None)
+        )
+
+    @available
+    def is_duckdb_engine(self) -> bool:
+        return is_duckdb_engine_version(self.get_engine_version())
 
     def _s3_table_prefix(
         self, s3_data_dir: Optional[str], s3_tmp_table_dir: Optional[str], is_temporary_table: bool
@@ -1076,6 +1153,134 @@ class AthenaAdapter(SQLAdapter):
             table.rows,
             table.column_names,
             text_only_columns=["table_database", "table_schema", "table_name"],
+        )
+
+    @available
+    def swap_iceberg_table(
+        self, src_relation: AthenaRelation, target_relation: AthenaRelation
+    ) -> None:
+        """
+        Replace an Iceberg table with another Iceberg table by pointing the target's Glue
+        table at the source's metadata, then removing the source's Glue table and the
+        target's old data.
+
+        This is used on engines that can't rename Iceberg tables, like the DuckDB engine.
+        The Glue update is conditional on the target's Glue table version, so a concurrent
+        commit to the target makes it fail instead of being overwritten.
+        """
+        for relation in (src_relation, target_relation):
+            if self.is_s3_tables_database(relation.database):
+                raise DbtRuntimeError(
+                    f"{relation.render()} is in an S3 Tables catalog, which doesn't support "
+                    "swapping tables"
+                )
+
+        src_table = self._get_glue_table_or_raise(src_relation)
+        target_table = self._get_glue_table_or_raise(target_relation)
+
+        for relation, table in ((src_relation, src_table), (target_relation, target_table)):
+            if table.get("Parameters", {}).get("table_type", "").lower() != "iceberg":
+                raise DbtRuntimeError(f"{relation.render()} is not an Iceberg table")
+
+        conn = self.connections.get_thread_connection()
+        creds = conn.credentials
+        client = conn.handle
+
+        src_catalog_id = get_catalog_id(self._get_data_catalog(src_relation.database))  # type: ignore
+        target_catalog_id = get_catalog_id(
+            self._get_data_catalog(target_relation.database)  # type: ignore
+        )
+
+        with boto3_client_lock:
+            glue_client = client.session.client(
+                "glue",
+                region_name=client.region_name,
+                config=get_boto3_config(num_retries=creds.effective_num_retries),
+            )
+
+        old_location = target_table.get("StorageDescriptor", {}).get("Location")
+        new_location = src_table.get("StorageDescriptor", {}).get("Location")
+
+        table_input: TableInputTypeDef = {
+            "Name": target_relation.identifier,
+            "StorageDescriptor": src_table["StorageDescriptor"],
+            "PartitionKeys": src_table.get("PartitionKeys", []),
+            "TableType": src_table["TableType"],
+            "Parameters": src_table["Parameters"],
+        }
+        for key in ("Description", "Owner", "Retention"):
+            if key in target_table:
+                table_input[key] = target_table[key]  # type: ignore[literal-required]
+        update_args: Dict[str, Any] = {}
+        if "VersionId" in target_table:
+            update_args["VersionId"] = target_table["VersionId"]
+        glue_client.update_table(
+            CatalogId=target_catalog_id,
+            DatabaseName=target_relation.schema,
+            TableInput=table_input,
+            **update_args,
+        )
+        LOGGER.debug(
+            f"Iceberg table {target_relation.render()} swapped with the content of "
+            f"{src_relation.render()}"
+        )
+
+        # the source table's data now belongs to the target table, only remove its Glue table
+        try:
+            glue_client.delete_table(
+                CatalogId=src_catalog_id,
+                DatabaseName=src_relation.schema,
+                Name=src_relation.identifier,
+            )
+        except Exception as e:
+            raise DbtRuntimeError(
+                f"{target_relation.render()} was swapped with {src_relation.render()}, but "
+                f"removing {src_relation.render()} from the Glue catalog failed. It now shares "
+                f"its data with {target_relation.render()}: remove it from the Glue catalog "
+                f"only, without deleting its data. Error: {e}"
+            ) from e
+
+        if old_location and new_location:
+            if not self._s3_locations_overlap(old_location, new_location):
+                self.delete_from_s3(old_location)
+            elif old_location.rstrip("/") != new_location.rstrip("/"):
+                LOGGER.warning(
+                    f"The old data of {target_relation.render()} at {old_location} was not "
+                    f"deleted, because its location overlaps the new location {new_location}"
+                )
+
+    def _get_glue_table_or_raise(self, relation: AthenaRelation) -> TableTypeDef:
+        table = self.get_glue_table(relation)
+        if not table:
+            raise DbtRuntimeError(f"{relation.render()} was not found in the Glue catalog")
+        return table["Table"]
+
+    @staticmethod
+    def _s3_locations_overlap(location: str, other_location: str) -> bool:
+        location = location.rstrip("/") + "/"
+        other_location = other_location.rstrip("/") + "/"
+        return location.startswith(other_location) or other_location.startswith(location)
+
+    @available
+    def shares_data_with(self, relation: AthenaRelation, other_relation: AthenaRelation) -> bool:
+        """
+        Whether the data of a relation overlaps the data of another relation in S3, so that
+        deleting the data of one deletes data of the other.
+        """
+        table_response = self.get_glue_table(relation)
+        other_table_response = self.get_glue_table(other_relation)
+        if not table_response or not other_table_response:
+            return False
+
+        def locations(table: TableTypeDef) -> List[str]:
+            location = table.get("StorageDescriptor", {}).get("Location")
+            metadata_location = table.get("Parameters", {}).get("metadata_location")
+            return [loc for loc in (location, metadata_location) if loc]
+
+        return any(
+            self._s3_locations_overlap(location, other_location)
+            for location in locations(table_response["Table"])
+            for other_location in locations(other_table_response["Table"])
         )
 
     @available

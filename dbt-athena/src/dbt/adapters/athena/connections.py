@@ -54,6 +54,7 @@ from dbt.adapters.athena.exceptions import (
 )
 from dbt.adapters.athena.query_headers import AthenaMacroQueryStringSetter
 from dbt.adapters.athena.session import get_boto3_session
+from dbt.adapters.athena.utils import is_duckdb_engine_version
 from dbt.adapters.athena.connections_legacy import (
     AthenaConnectionManager as PyAthenaConnectionManager,
 )
@@ -85,6 +86,7 @@ class AthenaCredentials(Credentials):
     endpoint_url: Optional[str] = None
     work_group: Optional[str] = None
     skip_workgroup_check: bool = False
+    skip_engine_version_probe: bool = False
     aws_profile_name: Optional[str] = None
     aws_access_key_id: Optional[str] = None
     aws_secret_access_key: Optional[str] = None
@@ -158,6 +160,7 @@ class AthenaCredentials(Credentials):
             "schema",
             "seed_s3_upload_args",
             "skip_workgroup_check",
+            "skip_engine_version_probe",
             "spark_work_group",
             "work_group",
         )
@@ -360,6 +363,11 @@ class AthenaCursor:
             self._client.stop_query_execution(QueryExecutionId=self._query_execution_id)
 
     def _is_plain_text_result(self, query_execution: QueryExecutionTypeDef) -> bool:
+        # The DuckDB engine returns tabular results, with a header row, for all
+        # statement types, including DDL, utility statements and EXPLAIN.
+        engine_version = query_execution.get("EngineVersion", {}).get("EffectiveEngineVersion")
+        if is_duckdb_engine_version(engine_version):
+            return False
         statement_type = query_execution.get("StatementType", None)
         statement_subtype = query_execution.get("SubstatementType", None)
         return (
@@ -374,6 +382,10 @@ class AthenaCursor:
             return self._result_set.column_info
         else:
             return None
+
+    @property
+    def query_id(self) -> Optional[str]:
+        return self._query_execution_id
 
     @property
     def rowcount(self) -> int:
@@ -485,21 +497,39 @@ class AthenaResultSet(Iterator[Row]):
         else:
             raise AthenaError("No column info found")
 
+    INTEGER_TYPES = frozenset(
+        {
+            "tinyint",
+            "smallint",
+            "int",
+            "integer",
+            "bigint",
+            # DuckDB engine
+            "hugeint",
+            "utinyint",
+            "usmallint",
+            "uinteger",
+            "ubigint",
+            "uhugeint",
+        }
+    )
+    FLOAT_TYPES = frozenset({"real", "float", "double"})
+    DECIMAL_TYPES = frozenset({"decimal", "numeric"})
+
     def _convert_type(self, column_info: ColumnMetadata, datum: DatumTypeDef) -> Cell:
         if "VarCharValue" not in datum:
             return None
         value = datum["VarCharValue"]
-        type = column_info[1]
-        if (
-            type == "int"
-            or type == "integer"
-            or type == "bigint"
-            or type == "tinyint"
-            or type == "smallint"
-        ):
+        # The Trino-based engines report lowercase type names ("bigint"), while
+        # the DuckDB engine reports uppercase names, some with parameters
+        # ("BIGINT", "DECIMAL(10,2)"), so compare on the normalized base name.
+        type = column_info[1].split("(", 1)[0].strip().lower()
+        if type in self.INTEGER_TYPES:
             return int(value)
-        elif type == "float" or type == "double":
+        elif type in self.FLOAT_TYPES:
             return float(value)
+        elif type in self.DECIMAL_TYPES:
+            return Decimal(value)
         elif type == "boolean":
             return value.lower() != "false"
         elif type == "date":
@@ -754,6 +784,7 @@ class AthenaConnectionManager(SQLConnectionManager):
             rows_affected=rowcount,
             code=code,
             data_scanned_in_bytes=data_scanned_in_bytes,
+            query_id=cursor.query_id,
         )
 
     @staticmethod

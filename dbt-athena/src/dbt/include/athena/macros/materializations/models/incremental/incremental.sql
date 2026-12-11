@@ -3,6 +3,9 @@
   {% set is_microbatch = raw_strategy == 'microbatch' %}
   {% set table_type = resolve_table_type() %}
   {% set model_language = model['language'] %}
+  {%- if model_language == 'python' and adapter.is_duckdb_engine() -%}
+    {% do exceptions.raise_compiler_error('Python models are not supported on the Athena DuckDB engine yet.') %}
+  {%- endif -%}
   {% set strategy = validate_get_incremental_strategy(raw_strategy, table_type) %}
   {% set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') %}
   {% set versions_to_keep = config.get('versions_to_keep', 1) | as_number %}
@@ -70,7 +73,22 @@
     should_full_refresh()
     and table_type == 'iceberg'
     and ('unique' not in s3_data_naming or external_location is not none)
+    and not (
+      adapter.is_duckdb_engine()
+      and (
+        adapter.is_s3_tables_database(target_relation.database)
+        or get_existing_glue_table_type(existing_relation) != 'iceberg_table'
+      )
+    )
   ) -%}
+    {%- if adapter.is_duckdb_engine() and ('unique' not in s3_data_naming or config.get('external_location') is not none) -%}
+      {%- set error_shared_location_duckdb -%}
+        Full refresh of an incremental Iceberg model whose new table would be written to the
+        location of the existing table is not supported on the DuckDB engine. Use an
+        s3_data_naming that ends in unique, such as schema_table_unique, and no external_location.
+      {%- endset -%}
+      {% do exceptions.raise_compiler_error(error_shared_location_duckdb) %}
+    {%- endif -%}
     -- create a new tmp_relation that has its s3 path set to the target location path
     -- except with a unique UUID
     -- this allows for once the fully refreshed `tmp_relation` is completed, the `rename_relation()`
@@ -86,7 +104,7 @@
 
     -- if the existing tmp_relation exists, drop it
     {%- if tmp_relation is not none -%}
-      {{ drop_relation(tmp_relation) }}
+      {{ drop_leftover_relation(tmp_relation, target_relation) }}
     {%- endif -%}
 
     -- create the full refresh version of the incremental iceberg table
@@ -97,6 +115,9 @@
       {% endcall %}
     {%- endif -%}
 
+    {%- if adapter.is_duckdb_engine() -%}
+      {%- do adapter.swap_iceberg_table(tmp_relation, target_relation) -%}
+    {%- else -%}
     -- create a backup relation
     {%- set relation_bkp = make_temp_relation(target_relation, '__bkp') -%}
 
@@ -112,6 +133,7 @@
     {%- do rename_relation(tmp_relation, target_relation) -%}
     -- drop the backup_relation
     {%- do drop_relation(relation_bkp) -%}
+    {%- endif -%}
 
     {% set build_sql = "select '" ~ query_result ~ "'" -%}
 
@@ -129,7 +151,7 @@
   -- Insert Overwrite Strategy --
   {% elif strategy in ("insert_overwrite") %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_leftover_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
@@ -147,7 +169,7 @@
   -- Append Strategy --
   {% elif strategy == 'append' %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_leftover_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
@@ -187,7 +209,7 @@
       {% endif %}
     {% endif %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_leftover_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
