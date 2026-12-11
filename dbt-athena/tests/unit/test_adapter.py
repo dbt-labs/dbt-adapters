@@ -1143,7 +1143,7 @@ class TestAthenaAdapter:
 
     @mock_aws
     def test_swap_iceberg_table_keeps_the_new_data_when_it_is_nested_in_the_old_location(
-        self, mock_aws_service
+        self, mock_aws_service, dbt_debug_caplog
     ):
         source_relation, target_relation = self._iceberg_tables_at(
             mock_aws_service,
@@ -1154,6 +1154,9 @@ class TestAthenaAdapter:
             "tables/target_table/abc123/data/source_table.parquet",
             "tables/target_table/data/target_table.parquet",
         ]
+        assert (
+            f"at s3://{BUCKET}/tables/target_table was not deleted" in dbt_debug_caplog.getvalue()
+        )
 
     @mock_aws
     def test_swap_iceberg_table_keeps_the_data_when_the_locations_are_the_same(
