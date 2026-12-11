@@ -1240,12 +1240,14 @@ class AthenaAdapter(SQLAdapter):
                 f"only, without deleting its data. Error: {e}"
             ) from e
 
-        if (
-            old_location
-            and new_location
-            and not self._s3_locations_overlap(old_location, new_location)
-        ):
-            self.delete_from_s3(old_location)
+        if old_location and new_location:
+            if not self._s3_locations_overlap(old_location, new_location):
+                self.delete_from_s3(old_location)
+            elif old_location.rstrip("/") != new_location.rstrip("/"):
+                LOGGER.warning(
+                    f"The old data of {target_relation.render()} at {old_location} was not "
+                    f"deleted, because its location overlaps the new location {new_location}"
+                )
 
     def _get_glue_table_or_raise(self, relation: AthenaRelation) -> TableTypeDef:
         table = self.get_glue_table(relation)
