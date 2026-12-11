@@ -1,6 +1,6 @@
 {% macro athena__create_schema(relation) -%}
   {%- call statement('create_schema') -%}
-    create schema if not exists {{ relation.without_identifier().render_hive() }}
+    create schema if not exists {{ relation.without_identifier().render() if adapter.is_duckdb_engine() else relation.without_identifier().render_hive() }}
   {% endcall %}
 
   {{ adapter.add_lf_tags_to_database(relation) }}
@@ -10,7 +10,7 @@
 
 {% macro athena__drop_schema(relation) -%}
   {%- call statement('drop_schema') -%}
-    drop schema if exists {{ relation.without_identifier().render_hive() }} cascade
+    drop schema if exists {{ relation.without_identifier().render() if adapter.is_duckdb_engine() else relation.without_identifier().render_hive() }} cascade
   {% endcall %}
 {% endmacro %}
 
