@@ -53,7 +53,7 @@
     {%- if relation.type == 'view' -%}
       drop {{ relation.type }} if exists {{ relation.render() }}
     {%- else -%}
-      drop {{ relation.type }} if exists {{ relation.render_hive() }}
+      drop {{ relation.type }} if exists {{ relation.render() if adapter.is_duckdb_engine() else relation.render_hive() }}
     {% endif %}
   {%- endcall %}
 {% endmacro %}
