@@ -1,5 +1,6 @@
 import base64
 import datetime
+import decimal
 import os
 import sys
 
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from io import StringIO
 from time import sleep
 
-from typing import Optional, Tuple, Union, Any, List, Iterable, TYPE_CHECKING, Dict
+from typing import Optional, Tuple, Union, Any, List, Iterable, TYPE_CHECKING, Dict, Type
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
@@ -29,16 +30,7 @@ from snowflake.connector.errors import (
     Error,
     DatabaseError,
     InternalError,
-    InternalServerError,
-    ServiceUnavailableError,
-    GatewayTimeoutError,
-    RequestTimeoutError,
-    BadGatewayError,
-    OtherHTTPRetryableError,
-    BindUploadError,
 )
-
-from snowflake.connector.network import WORKLOAD_IDENTITY_AUTHENTICATOR
 
 from dbt_common.exceptions import (
     DbtInternalError,
@@ -119,6 +111,39 @@ def _connector_major_version() -> int:
     return int(snowflake.connector.__version__.split(".")[0])
 
 
+def _connector_version() -> Tuple[int, int]:
+    """(major, minor) of the installed connector. "5.4rc1" gives (5, 4), "6" gives (6, 0)."""
+    match = re.match(r"(\d+)(?:\.(\d+))?", snowflake.connector.__version__)
+    if match is None:
+        return 0, 0
+    return int(match.group(1)), int(match.group(2) or 0)
+
+
+# Connector 4.x raises these when an HTTP request made while connecting runs out of retries.
+# Connector 5.x never raises them and only keeps them as deprecated aliases: touching one emits
+# a DeprecationWarning, and a future release may remove them. So they are looked up by name,
+# and only on 4.x, instead of imported.
+_CONNECTOR_4_HTTP_ERRORS = (
+    "InternalServerError",
+    "ServiceUnavailableError",
+    "GatewayTimeoutError",
+    "RequestTimeoutError",
+    "BadGatewayError",
+    "OtherHTTPRetryableError",
+    "BindUploadError",
+)
+
+# Connector 5.x does not retry a result-chunk download whose connection drops partway through
+# (4.x does; snowflakedb/drivers#1370). The fetch then fails with this text, as a bare Exception
+# or inside InterfaceError 252005 "Failed to convert rows". The connector's other chunk errors
+# (decode, decompress, too large) are deterministic, so fetching again would not help them.
+_CHUNK_DOWNLOAD_COMMUNICATION_ERROR = "Failed to communicate with Snowflake to get chunk data"
+
+# Connector 5.x stops an HTTP request after 6 attempts, so a short HTTP 503 outage fails the
+# query. 5.3 also uses this limit for result downloads (up to 30s each), so keep it low.
+_CONNECTOR_5_3_RETRY_ARGS = {"retry_max_attempts": 15, "retry_backoff_jitter": "none"}
+
+
 # The statements dbt issues, with snowflake_fail_on_unexpected_existing_relation enabled, for an
 # incremental model or snapshot whose table is not in the relation cache: a CTAS without OR
 # REPLACE, or for Python models a Snowpark write in errorifexists mode.
@@ -161,6 +186,19 @@ def _create_or_alter_hint(msg: str, sql: Optional[str]) -> Optional[str]:
     if "transient" in message:
         return CREATE_OR_ALTER_TRANSIENT_HINT
     return CREATE_OR_ALTER_FAILURE_HINT
+
+
+def _decimal_binding_to_str(value: Any) -> Any:
+    """Bind Decimals as strings, including inside list (IN-clause) bindings.
+
+    Connector 4.x quotes Decimals in client-side binding ('1.5'); 5.x renders them bare,
+    which turns NaN/Infinity into invalid SQL. Passing str keeps both majors identical.
+    """
+    if isinstance(value, decimal.Decimal):
+        return str(value)
+    if isinstance(value, list):
+        return [_decimal_binding_to_str(v) for v in value]
+    return value
 
 
 @cache
@@ -323,6 +361,13 @@ class SnowflakeCredentials(Credentials):
             return {"enable_server_session_keep_alive_auto_detection": True}
         return {}
 
+    def retry_args(self) -> Dict[str, Any]:
+        """HTTP retry arguments, only on 5.3+: 4.x does not have them, and 5.0 to 5.2 would
+        also retry TLS certificate errors."""
+        if _connector_version() >= (5, 3):
+            return dict(_CONNECTOR_5_3_RETRY_ARGS)
+        return {}
+
     def revocation_check_args(self) -> Dict[str, Any]:
         """Connector arguments for certificate revocation checks.
 
@@ -346,6 +391,50 @@ class SnowflakeCredentials(Credentials):
             # https://github.com/snowflakedb/snowflake-connector-python/issues/2213
             "ocsp_root_certs_dict_lock_timeout": 10,
         }
+
+    def account_args(self) -> Dict[str, Any]:
+        """Connector arguments for the account to log in to.
+
+        Connector 4.x logs in with only the account name: the part of `account` before the
+        first dot, without the `-<id>` of a `global` account. Connector 5.x logs in with the
+        whole dotted value, which Snowflake can reject with HTTP 404 ("250001 ... Failed to
+        login"), for example for org-account names and for locators whose underscores
+        `__post_init__` turned into hyphens. On 5.x, pass the name and, unless the profile sets
+        `host`, the host as 4.x builds them.
+        """
+        if _connector_major_version() < 5 or "." not in self.account:
+            return {"account": self.account}
+        labels = self.account.split(".")
+        name = labels[0]
+        if labels[1] == "global":
+            name = name.rsplit("-", 1)[0]
+        args: Dict[str, Any] = {"account": name}
+        if not self.host:
+            # like connector 4.x, China regions (`cn-...`) use the .cn domain
+            tld = "cn" if labels[1].lower().startswith("cn-") else "com"
+            args["host"] = f"{self.account}.snowflakecomputing.{tld}"
+        return args
+
+    def connect_retryable_exceptions(self) -> List[Type[Exception]]:
+        """Exceptions that make dbt retry opening a connection, up to `connect_retries` times.
+
+        On both connector versions a failed login, network error or timeout reaches dbt as an
+        OperationalError after the connector's own retries (up to `login_timeout`), so it is not
+        retried unless `retry_on_database_errors` or `retry_all` is set. Connector 4.x also
+        raises HTTP error classes when a request other than the login request runs out of
+        retries, such as the request to an SSO identity provider; 5.x never raises them.
+        """
+        # `retry_all` and `retry_on_database_errors` are for backwards compatibility
+        if self.retry_all:
+            return [Error]
+        retryable: List[Type[Exception]] = [InternalError]
+        if _connector_major_version() < 5:
+            retryable += [
+                getattr(snowflake.connector.errors, name) for name in _CONNECTOR_4_HTTP_ERRORS
+            ]
+        if self.retry_on_database_errors:
+            retryable.insert(0, DatabaseError)
+        return retryable
 
     def auth_args(self):
         # Pull all of the optional authentication args for the connector,
@@ -402,7 +491,7 @@ class SnowflakeCredentials(Credentials):
                 result["token"] = self.token
 
             elif self.authenticator.lower() == "workload_identity":
-                result["authenticator"] = WORKLOAD_IDENTITY_AUTHENTICATOR
+                result["authenticator"] = "WORKLOAD_IDENTITY"
 
                 if (
                     not self.workload_identity_provider
@@ -433,8 +522,10 @@ class SnowflakeCredentials(Credentials):
 
             # enable id token cache for linux
             result["client_store_temporary_credential"] = True
-            # enable mfa token cache for linux
-            result["client_request_mfa_token"] = True
+            # enable mfa token cache for linux; 5.x folds it into the option above and
+            # warns that it is deprecated
+            if _connector_major_version() < 5:
+                result["client_request_mfa_token"] = True
         # `reuse_connections` is not passed: it is dbt's own pooling switch (see
         # `SnowflakeConnectionManager.release`), not a connector option. Connector 5.x
         # warns about unknown options, and rejects them outright when they are None.
@@ -589,7 +680,6 @@ class SnowflakeConnectionManager(SQLConnectionManager):
             handle = None
             if rec_mode != RecorderMode.REPLAY:
                 handle = snowflake.connector.connect(
-                    account=creds.account,
                     database=creds.database,
                     schema=creds.schema,
                     warehouse=creds.warehouse,
@@ -599,8 +689,10 @@ class SnowflakeConnectionManager(SQLConnectionManager):
                     application="dbt",
                     platform_detection_timeout_seconds=creds.platform_detection_timeout_seconds,
                     session_parameters=session_parameters,
+                    **creds.account_args(),
                     **creds.revocation_check_args(),
                     **creds.logout_args(),
+                    **creds.retry_args(),
                     **creds.auth_args(),
                 )
 
@@ -614,29 +706,13 @@ class SnowflakeConnectionManager(SQLConnectionManager):
         def exponential_backoff(attempt: int):
             return attempt * attempt
 
-        retryable_exceptions = [
-            InternalError,
-            InternalServerError,
-            ServiceUnavailableError,
-            GatewayTimeoutError,
-            RequestTimeoutError,
-            BadGatewayError,
-            OtherHTTPRetryableError,
-            BindUploadError,
-        ]
-        # these two options are for backwards compatibility
-        if creds.retry_all:
-            retryable_exceptions = [Error]
-        elif creds.retry_on_database_errors:
-            retryable_exceptions.insert(0, DatabaseError)
-
         return cls.retry_connection(
             connection,
             connect=connect,
             logger=logger,
             retry_limit=creds.connect_retries,
             retry_timeout=timeout if timeout is not None else exponential_backoff,
-            retryable_exceptions=retryable_exceptions,
+            retryable_exceptions=creds.connect_retryable_exceptions(),
         )
 
     def cancel(self, connection):
@@ -740,6 +816,20 @@ class SnowflakeConnectionManager(SQLConnectionManager):
         # to replace them with sane timezones.
         return super().process_results(column_names, cls._fix_rows(rows))
 
+    @classmethod
+    def get_result_from_cursor(cls, cursor: Any, limit: Optional[int]) -> "agate.Table":
+        try:
+            return super().get_result_from_cursor(cursor, limit)
+        except Exception as e:
+            sfqid = getattr(cursor, "sfqid", None)
+            if not sfqid or _CHUNK_DOWNLOAD_COMMUNICATION_ERROR not in str(e):
+                raise
+            # The query succeeded; only downloading its result failed. query_result() loads the
+            # stored result onto the cursor again, without re-running the query. Try once.
+            logger.debug(f"Downloading the result of query {sfqid} failed, fetching it again: {e}")
+            cursor.query_result(sfqid)
+            return super().get_result_from_cursor(cursor, limit)
+
     def execute(
         self, sql: str, auto_begin: bool = False, fetch: bool = False, limit: Optional[int] = None
     ) -> Tuple[AdapterResponse, "agate.Table"]:
@@ -772,7 +862,8 @@ class SnowflakeConnectionManager(SQLConnectionManager):
         if bindings:
             # The snowflake connector is stricter than, e.g., psycopg2 -
             # which allows any iterable thing to be passed as a binding.
-            bindings = tuple(bindings)
+            # Decimals (e.g. agate seed values) are bound as strings; see _decimal_binding_to_str.
+            bindings = tuple(_decimal_binding_to_str(b) for b in bindings)
 
         stripped_queries = self._stripped_queries(sql)
 

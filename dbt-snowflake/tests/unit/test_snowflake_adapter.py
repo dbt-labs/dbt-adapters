@@ -26,7 +26,11 @@ from .utils import (
     mock_connection,
     TestAdapterConversions,
     load_internal_manifest_macros,
+    ignore_connector_4_http_error_warnings,
 )
+
+# the tests patch the connector's major version to 4
+pytestmark = ignore_connector_4_http_error_warnings
 
 
 class TestSnowflakeAdapter(unittest.TestCase):
@@ -75,6 +79,12 @@ class TestSnowflakeAdapter(unittest.TestCase):
             "dbt.adapters.snowflake.connections._connector_major_version", return_value=4
         )
         self.connector_major_version = self.connector_version_patcher.start()
+        # (major, 3) unless a test overrides it
+        self.connector_full_version_patcher = mock.patch(
+            "dbt.adapters.snowflake.connections._connector_version",
+            side_effect=lambda: (self.connector_major_version.return_value, 3),
+        )
+        self.connector_version = self.connector_full_version_patcher.start()
 
         # Create the Manifest.state_check patcher
         @mock.patch("dbt.parser.manifest.ManifestLoader.build_manifest_state_check")
@@ -112,6 +122,7 @@ class TestSnowflakeAdapter(unittest.TestCase):
         self.qh_patch.stop()
         self.patcher.stop()
         self.connector_version_patcher.stop()
+        self.connector_full_version_patcher.stop()
         self.load_state_check.stop()
 
     def test_fail_on_unexpected_existing_relation_flag_defaults_on(self):
@@ -426,9 +437,51 @@ class TestSnowflakeAdapter(unittest.TestCase):
                     session_parameters={},
                     crl_check_mode="ADVISORY",
                     enable_server_session_keep_alive_auto_detection=True,
+                    retry_max_attempts=15,
+                    retry_backoff_jitter="none",
                 ),
             ]
         )
+
+    def test_retry_args_on_connector_5_3(self):
+        self.connector_major_version.return_value = 5
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["retry_max_attempts"], 15)
+        self.assertEqual(kwargs["retry_backoff_jitter"], "none")
+
+    def test_no_retry_args_on_connector_5_2(self):
+        self.connector_major_version.return_value = 5
+        self.connector_version.side_effect = lambda: (5, 2)
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertNotIn("retry_max_attempts", kwargs)
+        self.assertNotIn("retry_backoff_jitter", kwargs)
+
+    def test_dotted_account_is_passed_unchanged_on_connector_4(self):
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account.us-east-1")
+        self.assertNotIn("host", kwargs)
+
+    def test_dotted_account_logs_in_like_connector_4_on_connector_5(self):
+        self.connector_major_version.return_value = 5
+        self.config.credentials = self.config.credentials.replace(account="test_account.us-east-1")
+        self.adapter = SnowflakeAdapter(self.config, get_context("spawn"))
+        conn = self.adapter.connections.set_connection_name(name="new_connection_with_new_config")
+
+        conn.handle
+        kwargs = self.snowflake.call_args.kwargs
+        self.assertEqual(kwargs["account"], "test-account")
+        self.assertEqual(kwargs["host"], "test-account.us-east-1.snowflakecomputing.com")
 
     def test_client_has_query_tag(self):
         self.config.credentials = self.config.credentials.replace(query_tag="test_query_tag")
