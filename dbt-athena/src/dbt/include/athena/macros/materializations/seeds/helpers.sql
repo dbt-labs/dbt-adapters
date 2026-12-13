@@ -189,11 +189,60 @@
   {{ return(sql_table) }}
 {% endmacro %}
 
+{% macro create_csv_table_s3_tables(model, agate_table) %}
+  {%- set identifier = model['alias'] -%}
+
+  {%- set lf_tags_config = config.get('lf_tags_config') -%}
+  {%- set lf_grants = config.get('lf_grants') -%}
+  {%- set column_override = config.get('column_types', {}) -%}
+  {%- set quote_seed_column = config.get('quote_columns', None) -%}
+
+  {%- set relation = api.Relation.create(
+    identifier=identifier,
+    schema=model.schema,
+    database=model.database,
+    type='table'
+  ) -%}
+
+  -- casting to type string is not allowed needs to be varchar
+  {% set empty_select_sql %}
+    select
+        {% for col_name in agate_table.column_names -%}
+            {%- set inferred_type = adapter.convert_type(agate_table, loop.index0) -%}
+            {%- set type = column_override.get(col_name, inferred_type) -%}
+            {%- set type = type if type != "string" else "varchar" -%}
+            {%- set column_name = (col_name | string) -%}
+            {%- set quoted_column_name = adapter.quote_seed_column(column_name, quote_seed_column) -%}
+            cast(null as {{ type }}) as {{ quoted_column_name }}
+            {%- if not loop.last -%}, {% endif -%}
+        {%- endfor %}
+    where 1 = 0
+  {% endset %}
+
+  {% set sql_table = create_table_as(false, relation, empty_select_sql) %}
+  {% call statement('_') -%}
+    {{ sql_table }}
+  {%- endcall %}
+
+  {% if lf_tags_config is not none %}
+    {{ adapter.add_lf_tags(relation, lf_tags_config) }}
+  {% endif %}
+
+  {% if lf_grants is not none %}
+    {{ adapter.apply_lf_grants(relation, lf_grants) }}
+  {% endif %}
+
+  {{ return(sql_table) }}
+{% endmacro %}
+
 {% macro athena__create_csv_table(model, agate_table) %}
 
   {%- set seed_by_insert = config.get('seed_by_insert', False) | as_bool -%}
 
-  {%- if seed_by_insert -%}
+  {%- if adapter.is_s3_tables_database(model.database) -%}
+    {% do log('seed into S3 Tables...') %}
+    {%- set sql_table = create_csv_table_s3_tables(model, agate_table) -%}
+  {%- elif seed_by_insert -%}
     {% do log('seed by insert...') %}
     {%- set sql_table = create_csv_table_insert(model, agate_table) -%}
   {%- else -%}
@@ -207,7 +256,7 @@
 {# Overwrite to satisfy dbt-core logic #}
 {% macro athena__load_csv_rows(model, agate_table) %}
     {%- set seed_by_insert = config.get('seed_by_insert', False) | as_bool -%}
-  {%- if seed_by_insert %}
+  {%- if seed_by_insert or adapter.is_s3_tables_database(model.database) %}
     {{ default__load_csv_rows(model, agate_table) }}
   {%- else -%}
     select 1

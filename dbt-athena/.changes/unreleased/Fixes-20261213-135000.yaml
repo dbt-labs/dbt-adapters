@@ -1,0 +1,6 @@
+kind: Fixes
+body: Support dbt seed on S3 Tables catalogs by creating an empty Iceberg table via CTAS and loading rows via insert
+time: 2026-12-13T13:50:00.000000+02:00
+custom:
+    Author: Ahmed-Gomaa1
+    Issue: "2388"
