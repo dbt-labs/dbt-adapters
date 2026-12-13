@@ -242,9 +242,21 @@ class SessionConnectionWrapper(SparkConnectionWrapper):
     def _fix_binding(cls, value: Any) -> Union[str, float]:
         """Convert complex datatypes to primitives that can be loaded by
         the Spark driver"""
-        if isinstance(value, NUMBERS):
+        if value is None:
+            return "NULL"
+        elif isinstance(value, NUMBERS):
             return float(value)
         elif isinstance(value, dt.datetime):
             return f"'{value.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}'"
         else:
-            return f"'{value}'"
+            # Escape the same way PyHive does for the thrift/http methods, so
+            # the value is read back by Spark's parser as the original string
+            escaped = (
+                str(value)
+                .replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+                .replace("\t", "\\t")
+            )
+            return f"'{escaped}'"
