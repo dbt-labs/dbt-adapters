@@ -1,0 +1,6 @@
+kind: Under the Hood
+body: Add BaseSeedNullValues to check that empty and null seed values load as NULL while literal text such as 'None' is kept
+time: 2026-12-13T12:00:00.000000+00:00
+custom:
+    Author: rcolman6
+    Issue: "487"

@@ -1596,3 +1596,17 @@ seeds__wont_parse_csv = """a,b,c
 1,7,23,90,5
 2
 """.lstrip()
+
+# values that should load as SQL NULL, next to literal text that must not
+seeds__null_values_csv = """
+label,val
+empty,
+empty_quoted,""
+spaces," "
+null_lower,null
+null_title,Null
+none_string,None
+ticks,''
+apostrophe,it's
+backslash,back\\slash
+""".lstrip()

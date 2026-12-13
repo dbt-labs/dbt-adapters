@@ -12,6 +12,7 @@ from dbt.tests.util import (
     copy_file,
     mkdir,
     read_file,
+    relation_from_name,
     rm_dir,
     run_dbt,
 )
@@ -414,4 +415,34 @@ class BaseTestEmptySeed:
 
 
 class TestEmptySeed(BaseTestEmptySeed):
+    pass
+
+
+class BaseSeedNullValues(SeedConfigBase):
+    @pytest.fixture(scope="class")
+    def seeds(self):
+        return {"seed_null_values.csv": seeds.seeds__null_values_csv}
+
+    def test_seed_null_values(self, project):
+        results = run_dbt(["seed"])
+        assert len(results) == 1
+
+        relation = relation_from_name(project.adapter, "seed_null_values")
+        rows = project.run_sql(f"select label, val from {relation}", fetch="all")
+        actual = {row[0]: row[1] for row in rows}
+
+        assert actual == {
+            "empty": None,
+            "empty_quoted": None,
+            "spaces": None,
+            "null_lower": None,
+            "null_title": None,
+            "none_string": "None",
+            "ticks": "''",
+            "apostrophe": "it's",
+            "backslash": "back\\slash",
+        }
+
+
+class TestSeedNullValues(BaseSeedNullValues):
     pass

@@ -1,0 +1,6 @@
+kind: Fixes
+body: Load empty seed values as NULL (not the string 'None') and escape quotes and backslashes in seed strings for the session connection method
+time: 2026-12-13T12:00:00.000000+00:00
+custom:
+    Author: rcolman6
+    Issue: "487"
