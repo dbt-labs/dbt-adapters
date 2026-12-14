@@ -375,6 +375,11 @@ class TestCustomIncrementalDdl:
         body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
         assert 'when matched then update set "AMOUNT" = DBT_INTERNAL_SOURCE."AMOUNT"\n' in body
 
+    def test_top_level_column_lists_are_the_fallback(self):
+        renderer = _Renderer(_ci_config(merge_exclude_columns=["order_id"]))
+        body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+        assert 'when matched then update set "AMOUNT" = DBT_INTERNAL_SOURCE."AMOUNT"\n' in body
+
     def test_block_unique_key_takes_precedence_over_top_level(self):
         renderer = _Renderer(_ci_config(unique_key="ignored", refresh_using={"unique_key": "id"}))
         body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
