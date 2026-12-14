@@ -1,6 +1,6 @@
 """
 Unit tests for custom incremental dynamic tables (CI DT): `refresh_mode='CUSTOM_INCREMENTAL'`
-with `incremental_strategy='merge'`, and the `changes()` macro.
+with `snowflake.refresh_using` `strategy='merge'`, and the `changes()` macro.
 
 The macros render with the real templates (this adapter's and the global project's
 `get_merge_update_columns`) and a mocked dbt context. dbt's `return()` unwinds the macro it is
@@ -171,11 +171,14 @@ class _Renderer:
             return self.macros[macro_name](*args)
 
 
-def _ci_config(**overrides):
+def _ci_config(refresh_using=None, **overrides):
+    """A CI DT's config: `snowflake.refresh_using` is a merge on `order_id`, with the `refresh_using`
+    entries replacing those keys."""
+    block = {"strategy": "merge", "unique_key": "order_id"}
+    block.update(refresh_using or {})
     values = {
         "refresh_mode": "custom_incremental",
-        "incremental_strategy": "merge",
-        "unique_key": "order_id",
+        "snowflake": {"refresh_using": block},
     }
     values.update(overrides)
     return values
@@ -293,8 +296,10 @@ class TestCustomIncrementalDdl:
     def test_composite_key_and_delete_condition(self):
         renderer = _Renderer(
             _ci_config(
-                unique_key=["order_id", "region"],
-                delete_condition="DBT_INTERNAL_SOURCE.is_deleted",
+                refresh_using={
+                    "unique_key": ["order_id", "region"],
+                    "delete_condition": "DBT_INTERNAL_SOURCE.is_deleted",
+                }
             )
         )
         body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
@@ -310,21 +315,82 @@ class TestCustomIncrementalDdl:
         )
 
     def test_merge_update_columns_narrow_the_update(self):
-        renderer = _Renderer(_ci_config(merge_update_columns=["AMOUNT"]))
+        renderer = _Renderer(_ci_config(refresh_using={"merge_update_columns": ["AMOUNT"]}))
         body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
         assert "when matched then update set AMOUNT = DBT_INTERNAL_SOURCE.AMOUNT\n" in body
 
     def test_merge_exclude_columns_are_not_updated(self):
-        renderer = _Renderer(_ci_config(merge_exclude_columns=["amount"]))
+        renderer = _Renderer(_ci_config(refresh_using={"merge_exclude_columns": ["amount"]}))
         body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
         assert 'when matched then update set "ORDER_ID" = DBT_INTERNAL_SOURCE."ORDER_ID"\n' in body
 
+    @pytest.mark.parametrize(
+        "refresh_using, update_set",
+        [
+            (
+                {"merge_exclude_columns": "amount"},
+                'when matched then update set "ORDER_ID" = DBT_INTERNAL_SOURCE."ORDER_ID"\n',
+            ),
+            (
+                {"merge_update_columns": "AMOUNT"},
+                "when matched then update set AMOUNT = DBT_INTERNAL_SOURCE.AMOUNT\n",
+            ),
+        ],
+        ids=["exclude", "update"],
+    )
+    def test_a_single_column_name_is_a_one_element_list(self, refresh_using, update_set):
+        renderer = _Renderer(_ci_config(refresh_using=refresh_using))
+        body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+        assert update_set in body
+
+    def test_every_column_excluded_leaves_matched_rows_alone(self):
+        renderer = _Renderer(
+            _ci_config(refresh_using={"merge_exclude_columns": ["order_id", "amount"]})
+        )
+        body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+        assert "when matched then update" not in body
+        assert "when not matched then insert" in body
+
     def test_merge_update_and_exclude_columns_together_raise(self):
         renderer = _Renderer(
-            _ci_config(merge_update_columns=["AMOUNT"], merge_exclude_columns=["ORDER_ID"])
+            _ci_config(
+                refresh_using={
+                    "merge_update_columns": ["AMOUNT"],
+                    "merge_exclude_columns": ["ORDER_ID"],
+                }
+            )
         )
         with pytest.raises(_CompilerError, match="merge_update_columns and merge_exclude_columns"):
             renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+
+    def test_column_lists_fall_back_as_a_pair(self):
+        # the block sets merge_exclude_columns, so the model's top-level merge_update_columns is
+        # not read: setting both would otherwise raise
+        renderer = _Renderer(
+            _ci_config(
+                merge_update_columns=["ORDER_ID"],
+                refresh_using={"merge_exclude_columns": ["ORDER_ID"]},
+            )
+        )
+        body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+        assert 'when matched then update set "AMOUNT" = DBT_INTERNAL_SOURCE."AMOUNT"\n' in body
+
+    def test_block_unique_key_takes_precedence_over_top_level(self):
+        renderer = _Renderer(_ci_config(unique_key="ignored", refresh_using={"unique_key": "id"}))
+        body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+        assert "on DBT_INTERNAL_DEST.id = DBT_INTERNAL_SOURCE.id\n" in body
+
+    def test_top_level_unique_key_is_the_fallback(self):
+        renderer = _Renderer(_ci_config(unique_key="order_id", refresh_using={"unique_key": None}))
+        body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+        assert "on DBT_INTERNAL_DEST.order_id = DBT_INTERNAL_SOURCE.order_id\n" in body
+
+    def test_top_level_delete_condition_is_not_read(self):
+        renderer = _Renderer(
+            _ci_config(delete_condition="DBT_INTERNAL_SOURCE.is_deleted"),
+        )
+        body = renderer("snowflake__custom_incremental_refresh_using_sql", MODEL_SQL, COLUMNS)
+        assert "when matched and" not in body
 
 
 class TestCustomIncrementalDiscovery:
@@ -361,15 +427,34 @@ class TestCustomIncrementalValidation:
         self._validate(_ci_config())
 
     def test_strategy_is_case_insensitive(self):
-        self._validate(_ci_config(incremental_strategy="MERGE"))
+        self._validate(_ci_config(refresh_using={"strategy": "MERGE"}))
 
-    def test_requires_an_incremental_strategy(self):
-        with pytest.raises(_CompilerError, match="no `incremental_strategy`"):
-            self._validate(_ci_config(incremental_strategy=None))
+    def test_requires_a_refresh_using_block(self):
+        with pytest.raises(_CompilerError, match="no `snowflake.refresh_using` config"):
+            self._validate({"refresh_mode": "custom_incremental"})
+
+    def test_requires_a_strategy_in_the_block(self):
+        with pytest.raises(_CompilerError, match="no `snowflake.refresh_using.strategy`"):
+            self._validate(_ci_config(refresh_using={"strategy": None}))
+
+    def test_top_level_incremental_strategy_is_not_read(self):
+        with pytest.raises(_CompilerError, match="no `snowflake.refresh_using.strategy`"):
+            self._validate(
+                _ci_config(refresh_using={"strategy": None}, incremental_strategy="merge")
+            )
 
     def test_rejects_strategies_other_than_merge(self):
-        with pytest.raises(_CompilerError, match="unsupported incremental_strategy 'append'"):
-            self._validate(_ci_config(incremental_strategy="append"))
+        with pytest.raises(
+            _CompilerError,
+            match="unsupported `snowflake.refresh_using.strategy` 'append'",
+        ):
+            self._validate(_ci_config(refresh_using={"strategy": "append"}))
+
+    def test_refresh_using_requires_custom_incremental(self):
+        with pytest.raises(
+            _CompilerError, match="only applies with refresh_mode='CUSTOM_INCREMENTAL'"
+        ):
+            self._validate({"snowflake": {"refresh_using": {"strategy": "merge"}}})
 
     def test_cannot_be_an_iceberg_table(self):
         with pytest.raises(_CompilerError, match="dynamic Iceberg tables"):
@@ -380,12 +465,14 @@ class TestCustomIncrementalValidation:
             self._validate(_ci_config(immutable_where="ts < '2026-01-01'"))
 
     def test_merge_requires_a_unique_key(self):
-        with pytest.raises(_CompilerError, match="requires `unique_key`"):
-            self._validate(_ci_config(unique_key=None))
+        with pytest.raises(_CompilerError, match="requires `snowflake.refresh_using.unique_key`"):
+            self._validate(_ci_config(refresh_using={"unique_key": None}))
 
     def test_delete_condition_cannot_reference_the_target_row(self):
         with pytest.raises(_CompilerError, match="not DBT_INTERNAL_DEST"):
-            self._validate(_ci_config(delete_condition="dbt_internal_dest.is_deleted"))
+            self._validate(
+                _ci_config(refresh_using={"delete_condition": "dbt_internal_dest.is_deleted"})
+            )
 
     @pytest.mark.parametrize(
         "refresh_mode,expected",

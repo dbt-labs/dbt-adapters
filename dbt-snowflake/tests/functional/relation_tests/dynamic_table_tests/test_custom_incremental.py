@@ -1,8 +1,8 @@
 """
 Functional tests for custom incremental dynamic tables (CI DT): a `dynamic_table` model with
-`refresh_mode='CUSTOM_INCREMENTAL'` and `incremental_strategy='merge'` deploys as
-`create dynamic table X (<columns>) ... refresh using (merge into SELF ...)`, reading its change
-source with `{{ changes(...) }}`. These require a live Snowflake connection.
+`refresh_mode='CUSTOM_INCREMENTAL'` and a `snowflake.refresh_using` block with `strategy='merge'`
+deploys as `create dynamic table X (<columns>) ... refresh using (merge into SELF ...)`, reading
+its change source with `{{ changes(...) }}`. These require a live Snowflake connection.
 
 Test flow:
   1. ARRANGE -- the `setup` fixture creates the change source `orders` with change tracking on
@@ -52,26 +52,30 @@ where {_update_filter("o.")}
 """
 
 
+MERGE_ON_ORDER_ID = {
+    "strategy": "merge",
+    "unique_key": "order_id",
+    "delete_condition": "DBT_INTERNAL_SOURCE.is_deleted",
+}
+
+
 def _ci_model(
     *,
-    unique_key="'order_id'",
-    delete_condition="'DBT_INTERNAL_SOURCE.is_deleted'",
+    refresh_using=MERGE_ON_ORDER_ID,
     scheduler="disable",
     config=(),
     body=None,
     **select,
 ):
-    """A CI DT model. `config` adds `key=value` entries to config(); `body` replaces the default
-    select (`_ci_select(**select)`)."""
+    """A CI DT model. `refresh_using` is the `snowflake.refresh_using` block; `config` adds
+    `key=value` entries to config(); `body` replaces the default select (`_ci_select(**select)`).
+    """
     entries = [
         "materialized='dynamic_table'",
         f"snowflake_warehouse='{WAREHOUSE}'",
         "refresh_mode='CUSTOM_INCREMENTAL'",
-        "incremental_strategy='merge'",
-        f"unique_key={unique_key}",
+        f"snowflake={{'refresh_using': {refresh_using!r}}}",
     ]
-    if delete_condition:
-        entries.append(f"delete_condition={delete_condition}")
     if scheduler:
         entries.append(f"scheduler='{scheduler}'")
     entries.extend(config)
@@ -193,12 +197,34 @@ class TestCustomIncrementalMerge(_CustomIncrementalBase):
     def test_body_edit_without_the_flag_is_a_no_op(self, project):
         created_on = _created_on(project, "orders_ci")
         update_model(
-            project, "orders_ci", _ci_model(columns=[*COLUMNS, "o.amount * 2 as doubled"])
+            project,
+            "orders_ci",
+            _ci_model(columns=[*COLUMNS, "o.amount * 2 as doubled"]),
         )
         _, logs = run_dbt_and_capture(["run"])
         assert "No configuration changes were identified" in logs
         assert _created_on(project, "orders_ci") == created_on
         assert "doubled" not in describe_dynamic_table(project, "orders_ci").query.lower()
+
+    def test_refresh_using_edit_without_the_flag_is_a_no_op(self, project):
+        created_on = _created_on(project, "orders_ci")
+        update_model(
+            project,
+            "orders_ci",
+            _ci_model(
+                refresh_using={
+                    **MERGE_ON_ORDER_ID,
+                    "unique_key": ["order_id", "amount"],
+                }
+            ),
+        )
+        _, logs = run_dbt_and_capture(["run"])
+        assert "No configuration changes were identified" in logs
+        assert _created_on(project, "orders_ci") == created_on
+        assert (
+            "dbt_internal_dest.amount"
+            not in describe_dynamic_table(project, "orders_ci").query.lower()
+        )
 
     def test_full_refresh_rebuilds(self, project):
         project.run_sql(f"insert into {_orders(project)} values (1, 10)")
@@ -235,8 +261,10 @@ class TestCustomIncrementalCompositeKeyAppendOnly(_CustomIncrementalBase):
         yield {
             "sources.yml": SOURCES,
             "orders_ci.sql": _ci_model(
-                unique_key="['order_id', 'amount']",
-                delete_condition=None,
+                refresh_using={
+                    "strategy": "merge",
+                    "unique_key": ["order_id", "amount"],
+                },
                 mode="append_only",
                 config=["transient=true"],
             ),
@@ -348,7 +376,9 @@ class TestCustomIncrementalCreateOrAlter(_CustomIncrementalBase):
         created_on = _created_on(project, "orders_ci")
 
         update_model(
-            project, "orders_ci", _ci_model(columns=[*COLUMNS, "o.amount * 2 as doubled"])
+            project,
+            "orders_ci",
+            _ci_model(columns=[*COLUMNS, "o.amount * 2 as doubled"]),
         )
         run_dbt(["run"])
         assert _created_on(project, "orders_ci") == created_on
@@ -362,7 +392,29 @@ class TestCustomIncrementalCreateOrAlter(_CustomIncrementalBase):
             fetch="all",
         )
         # only rows changed after the edit get the new column
-        assert [(int(order_id), doubled) for order_id, doubled in rows] == [(1, None), (2, 40)]
+        assert [(int(order_id), doubled) for order_id, doubled in rows] == [
+            (1, None),
+            (2, 40),
+        ]
+
+    def test_refresh_using_edit_applies_in_place(self, project):
+        created_on = _created_on(project, "orders_ci")
+        update_model(
+            project,
+            "orders_ci",
+            _ci_model(
+                refresh_using={
+                    **MERGE_ON_ORDER_ID,
+                    "unique_key": ["order_id", "amount"],
+                }
+            ),
+        )
+        run_dbt(["run"])
+        assert _created_on(project, "orders_ci") == created_on
+        assert (
+            "dbt_internal_dest.amount"
+            in describe_dynamic_table(project, "orders_ci").query.lower()
+        )
 
     def test_switch_to_regular_replaces(self, project):
         created_on = _created_on(project, "orders_ci")
@@ -439,8 +491,7 @@ EVENTS_MODEL = f"""
     materialized='dynamic_table',
     snowflake_warehouse='{WAREHOUSE}',
     refresh_mode='CUSTOM_INCREMENTAL',
-    incremental_strategy='merge',
-    unique_key='id',
+    snowflake={{'refresh_using': {{'strategy': 'merge', 'unique_key': 'id'}}}},
     scheduler='disable',
 ) }}}}
 select id, name, ts_ntz, ts_ltz, ts_tz, payload, d, f, b
@@ -527,11 +578,15 @@ LABEL_COLUMNS = ["o.order_id", "o.amount", "o.amount::varchar(10) as label", IS_
 
 class TestCustomIncrementalCreateOrAlterSchemaChanges(_CustomIncrementalBase):
     """With the flag on, CREATE OR ALTER applies a widened or dropped column in place; a reorder or
-    a narrowed type fails with dbt's --full-refresh hint, and --full-refresh recovers."""
+    a narrowed type fails with dbt's --full-refresh hint, and --full-refresh recovers.
+    """
 
     @pytest.fixture(scope="class", autouse=True)
     def models(self):
-        yield {"sources.yml": SOURCES, "orders_ci.sql": _ci_model(columns=LABEL_COLUMNS)}
+        yield {
+            "sources.yml": SOURCES,
+            "orders_ci.sql": _ci_model(columns=LABEL_COLUMNS),
+        }
 
     @pytest.fixture(scope="class")
     def project_config_update(self):
@@ -541,7 +596,12 @@ class TestCustomIncrementalCreateOrAlterSchemaChanges(_CustomIncrementalBase):
         "columns, label_type",
         [
             (
-                ["o.order_id", "o.amount", "o.amount::varchar(20) as label", IS_DELETED],
+                [
+                    "o.order_id",
+                    "o.amount",
+                    "o.amount::varchar(20) as label",
+                    IS_DELETED,
+                ],
                 "VARCHAR(20)",
             ),
             (["o.order_id", "o.amount", IS_DELETED], None),
@@ -559,7 +619,12 @@ class TestCustomIncrementalCreateOrAlterSchemaChanges(_CustomIncrementalBase):
         "columns, expected_names",
         [
             (
-                ["o.order_id", "o.amount::varchar(10) as label", "o.amount", IS_DELETED],
+                [
+                    "o.order_id",
+                    "o.amount::varchar(10) as label",
+                    "o.amount",
+                    IS_DELETED,
+                ],
                 ["ORDER_ID", "LABEL", "AMOUNT", "IS_DELETED"],
             ),
             (
@@ -613,7 +678,10 @@ class TestCustomIncrementalNoChangeTracking(_CustomIncrementalBase):
 class TestCustomIncrementalValidation(_CustomIncrementalBase):
     @pytest.fixture(scope="class", autouse=True)
     def models(self):
-        yield {"sources.yml": SOURCES, "orders_ci.sql": _ci_model(unique_key="none")}
+        yield {
+            "sources.yml": SOURCES,
+            "orders_ci.sql": _ci_model(refresh_using={**MERGE_ON_ORDER_ID, "unique_key": None}),
+        }
 
     @pytest.fixture(scope="function", autouse=True)
     def setup(self, project):
@@ -623,4 +691,63 @@ class TestCustomIncrementalValidation(_CustomIncrementalBase):
 
     def test_merge_without_unique_key_fails(self, project):
         _, logs = run_dbt_and_capture(["run"], expect_pass=False)
-        assert "requires `unique_key`" in logs
+        assert "requires `snowflake.refresh_using.unique_key`" in logs
+
+
+REFRESH_USING_ON_REGULAR_DT = f"""
+{{{{ config(
+    materialized='dynamic_table',
+    snowflake_warehouse='{WAREHOUSE}',
+    snowflake={{'refresh_using': {{'strategy': 'merge', 'unique_key': 'order_id'}}}},
+    scheduler='disable',
+) }}}}
+select order_id, amount, false as is_deleted from {{{{ source('raw', 'orders') }}}}
+"""
+
+
+class TestCustomIncrementalRefreshUsingWithoutCI(_CustomIncrementalBase):
+    """A `snowflake.refresh_using` block only applies to a CI DT, so a regular one fails."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def models(self):
+        yield {"sources.yml": SOURCES, "orders_ci.sql": REFRESH_USING_ON_REGULAR_DT}
+
+    @pytest.fixture(scope="function", autouse=True)
+    def setup(self, project):
+        _create_orders(project)
+        yield
+        project.run_sql(f"drop schema if exists {project.test_schema} cascade")
+
+    def test_fails_without_creating_the_table(self, project):
+        _, logs = run_dbt_and_capture(["run"], expect_pass=False)
+        assert "only applies with refresh_mode='CUSTOM_INCREMENTAL'" in logs
+        assert not project.run_sql(
+            "show dynamic tables like 'ORDERS_CI' in schema"
+            f" {project.database}.{project.test_schema}",
+            fetch="all",
+        )
+
+
+class TestCustomIncrementalEveryColumnExcluded(_CustomIncrementalBase):
+    """With every column excluded from the update, the merge has no `when matched then update`, so
+    a matched row is left as it is."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def models(self):
+        yield {
+            "sources.yml": SOURCES,
+            "orders_ci.sql": _ci_model(
+                refresh_using={
+                    **MERGE_ON_ORDER_ID,
+                    "merge_exclude_columns": ["order_id", "amount", "is_deleted"],
+                }
+            ),
+        }
+
+    def test_matched_row_is_left_alone(self, project):
+        project.run_sql(f"insert into {_orders(project)} values (1, 10)")
+        refresh_dynamic_table(project, "orders_ci")
+        project.run_sql(f"update {_orders(project)} set amount = 11 where order_id = 1")
+        project.run_sql(f"insert into {_orders(project)} values (2, 20)")
+        refresh_dynamic_table(project, "orders_ci")
+        assert _rows(project, "orders_ci") == [(1, 10.0, False), (2, 20.0, False)]

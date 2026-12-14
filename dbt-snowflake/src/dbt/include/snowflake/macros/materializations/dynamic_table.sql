@@ -5,7 +5,7 @@
     {% set existing_relation = load_cached_relation(this) %}
     {% set target_relation = this.incorporate(type=this.DynamicTable) %}
 
-    {% if snowflake__dynamic_table_is_custom_incremental() %}
+    {% if snowflake__dynamic_table_is_custom_incremental() or snowflake__custom_incremental_refresh_using() is not none %}
         {% do snowflake__validate_custom_incremental_config() %}
     {% endif %}
 
