@@ -63,6 +63,8 @@ For more information on using dbt with Athena, consult [the docs](https://docs.g
         - [Snapshots known issues](#snapshots-known-issues)
     - [AWS Lake Formation integration](#aws-lake-formation-integration)
     - [Python models](#python-models)
+    - [DuckDB engine](#duckdb-engine)
+        - [Known limitations on the DuckDB engine](#known-limitations-on-the-duckdb-engine)
     - [Contracts](#contracts)
     - [Contributing](#contributing)
     - [Contributors ✨](#contributors-)
@@ -878,6 +880,31 @@ def model(dbt, spark_session):
 
 [pre-installed list]: https://docs.aws.amazon.com/athena/latest/ug/notebooks-spark-preinstalled-python-libraries.html
 [imported manually]: https://docs.aws.amazon.com/athena/latest/ug/notebooks-import-files-libraries.html
+
+## DuckDB engine
+
+The adapter supports work groups that run the Athena DuckDB engine, as well as Athena engine version 3. The engine
+is detected from the work group (the `primary` work group when `work_group` isn't set). When `skip_workgroup_check`
+is set, or the work group can't be read, the engine is detected by running a `select 1` query, unless
+`skip_engine_version_probe` is also set. When the engine can't be detected, Athena engine version 3 is assumed.
+
+### Known limitations on the DuckDB engine
+
+The Athena DuckDB engine is in preview. For the SQL it supports, and how it differs from Athena engine version 3,
+see [Considerations and limitations](https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html#athena-duckdb-sql-considerations-and-limitations)
+and [SQL differences from Athena v3](https://docs.aws.amazon.com/athena/latest/ug/duckdb-functions-and-schemas.html)
+in the Athena documentation. Models that use features the engine doesn't support fail when they run.
+
+In addition, the adapter has these limitations on the DuckDB engine:
+
+- Python models aren't supported.
+- Iceberg tables are replaced by swapping their definitions with Glue API calls, since the engine doesn't support
+  `ALTER TABLE RENAME`. Replacing a view or a Hive table with an Iceberg table drops the old relation first.
+- Full refresh of incremental Iceberg models requires an `s3_data_naming` that ends in `unique`, and no
+  `external_location`.
+- Array, map and struct values are returned as strings.
+- With `native_drop`, the data of dropped and replaced tables stays in S3 (see `native_drop` in
+  [Table configuration](#table-configuration)).
 
 ## Contracts
 
