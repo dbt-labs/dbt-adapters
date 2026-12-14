@@ -34,6 +34,7 @@ from botocore.exceptions import ClientError
 from dbt_common.clients.agate_helper import table_from_rows
 from dbt_common.contracts.constraints import ConstraintType
 from dbt_common.exceptions import DbtRuntimeError
+from mypy_boto3_athena.client import AthenaClient
 from mypy_boto3_athena.type_defs import DataCatalogTypeDef, GetWorkGroupOutputTypeDef
 from mypy_boto3_glue.type_defs import (
     ColumnTypeDef,
@@ -80,6 +81,7 @@ from dbt.adapters.athena.relation import (
     get_table_type,
 )
 from dbt.adapters.athena.s3 import S3DataNaming
+from dbt.adapters.athena.session import create_athena_client
 from dbt.adapters.athena.utils import (
     AthenaCatalogType,
     chunk_iterable,
@@ -333,22 +335,18 @@ class AthenaAdapter(SQLAdapter):
             lf_permissions.process_filters(lf_config)
             lf_permissions.process_permissions(lf_config)
 
+    def _athena_client(self) -> AthenaClient:
+        conn = self.connections.get_thread_connection()
+        with boto3_client_lock:
+            return create_athena_client(conn.handle.session, conn.credentials)
+
     @lru_cache()
     def _get_work_group(self, work_group: str) -> GetWorkGroupOutputTypeDef:
         """
         helper function to cache the result of the get_work_group to avoid APIs throttling
         """
         LOGGER.debug("get_work_group for %s", work_group)
-        conn = self.connections.get_thread_connection()
-        creds = conn.credentials
-        client = conn.handle
-
-        with boto3_client_lock:
-            athena_client = client.session.client(
-                "athena",
-                region_name=client.region_name,
-                config=get_boto3_config(num_retries=creds.effective_num_retries),
-            )
+        athena_client = self._athena_client()
 
         return athena_client.get_work_group(WorkGroup=work_group)
 
@@ -895,12 +893,7 @@ class AthenaAdapter(SQLAdapter):
                         )
             table = agate.Table.from_object(catalog)
         else:
-            with boto3_client_lock:
-                athena_client = client.session.client(
-                    "athena",
-                    region_name=client.region_name,
-                    config=get_boto3_config(num_retries=creds.effective_num_retries),
-                )
+            athena_client = self._athena_client()
 
             catalog = []
             for schema in schemas:
@@ -966,9 +959,6 @@ class AthenaAdapter(SQLAdapter):
 
     def _get_data_catalog(self, database: str) -> Optional[DataCatalogTypeDef]:
         if database:
-            conn = self.connections.get_thread_connection()
-            creds = conn.credentials
-            client = conn.handle
             # awsdatacatalog is the default Glue catalog; S3 Tables buckets surface as
             # nested Glue federated catalogs named "s3tablescatalog/<bucket>". Both are
             # Glue-backed but are not registered as Athena DataCatalogs, so we build the
@@ -982,12 +972,7 @@ class AthenaAdapter(SQLAdapter):
                 else:
                     catalog_id = f"{account_id}:{database}"
                 return {"Name": database, "Type": "GLUE", "Parameters": {"catalog-id": catalog_id}}
-            with boto3_client_lock:
-                athena = client.session.client(
-                    "athena",
-                    region_name=client.region_name,
-                    config=get_boto3_config(num_retries=creds.effective_num_retries),
-                )
+            athena = self._athena_client()
             return athena.get_data_catalog(Name=database)["DataCatalog"]
         return None
 

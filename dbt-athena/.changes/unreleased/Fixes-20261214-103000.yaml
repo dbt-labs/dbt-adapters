@@ -1,0 +1,6 @@
+kind: Fixes
+body: Use the configured endpoint_url for all Athena clients, including the work group check, catalog lookups and Spark sessions
+time: 2026-12-14T10:30:00.000000+01:00
+custom:
+    Author: iconara
+    Issue: "2391"
