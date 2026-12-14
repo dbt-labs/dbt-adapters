@@ -53,7 +53,7 @@ from dbt.adapters.athena.exceptions import (
     AthenaQueryFailedError,
 )
 from dbt.adapters.athena.query_headers import AthenaMacroQueryStringSetter
-from dbt.adapters.athena.session import get_boto3_session
+from dbt.adapters.athena.session import create_athena_client, get_boto3_session
 from dbt.adapters.athena.connections_legacy import (
     AthenaConnectionManager as PyAthenaConnectionManager,
 )
@@ -668,16 +668,9 @@ class AthenaConnection(Connection):
         self._cursors: WeakSet = WeakSet()
 
     def connect(self, boto_config_factory: Callable[..., BotoConfig] = get_boto3_config) -> Self:
-        boto_config = boto_config_factory(
-            num_retries=self._athena_credentials.effective_num_retries
+        self._client = create_athena_client(
+            self.session, self._athena_credentials, boto_config_factory
         )
-        client_kwargs = {
-            "region_name": self.region_name,
-            "config": boto_config,
-        }
-        if self._athena_credentials.endpoint_url:
-            client_kwargs["endpoint_url"] = self._athena_credentials.endpoint_url
-        self._client = self.session.client("athena", **client_kwargs)
         return self
 
     def cursor(self) -> AthenaCursor:
