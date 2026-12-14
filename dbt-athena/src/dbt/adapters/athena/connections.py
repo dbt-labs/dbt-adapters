@@ -263,11 +263,7 @@ class AthenaCursor:
         )
         self._with_iceberg_retries = Retrying(
             retry=retry_if_exception(
-                lambda e: (
-                    isinstance(e, AthenaQueryFailedError)
-                    and e.error_type == AthenaQueryFailedError.TYPE_ICEBERG_ERROR
-                    and "ICEBERG_COMMIT_ERROR" in str(e)
-                )
+                lambda e: isinstance(e, AthenaQueryFailedError) and e.is_iceberg_commit_conflict
             ),
             stop=stop_after_attempt(self._credentials.num_iceberg_retries + 1),
             wait=wait_random_exponential(max=100, multiplier=retry_interval_multiplier),

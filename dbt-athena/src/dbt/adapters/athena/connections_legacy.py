@@ -39,7 +39,7 @@ from typing_extensions import Self
 
 from dbt.adapters.athena.config import get_boto3_config
 from dbt.adapters.athena.constants import LOGGER
-from dbt.adapters.athena.exceptions import CancelledQueryException
+from dbt.adapters.athena.exceptions import AthenaQueryFailedError, CancelledQueryException
 from dbt.adapters.athena.query_headers import AthenaMacroQueryStringSetter
 from dbt.adapters.athena.session import get_boto3_session
 from dbt.adapters.contracts.connection import (
@@ -231,7 +231,10 @@ class AthenaCursor(Cursor):
 
             @retry(
                 # Nested retry is needed to handle ICEBERG_COMMIT_ERROR for parallel inserts
-                retry=retry_if_exception(lambda e: "ICEBERG_COMMIT_ERROR" in str(e)),
+                retry=retry_if_exception(
+                    lambda e: "ICEBERG_COMMIT_ERROR" in str(e)
+                    or AthenaQueryFailedError.ICEBERG_COMMIT_REJECTED_MESSAGE in str(e)
+                ),
                 stop=stop_after_attempt(num_iceberg_retries),
                 wait=wait_random_exponential(
                     multiplier=num_iceberg_retries,

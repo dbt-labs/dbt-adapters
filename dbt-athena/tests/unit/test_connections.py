@@ -212,6 +212,35 @@ STATE_EVENT_ICEBERG_COMMIT_ERROR = {
         }
     }
 }
+STATE_EVENT_DUCKDB_ICEBERG_COMMIT_ERROR = {
+    "QueryExecution": {
+        "Status": {
+            "State": "FAILED",
+            "AthenaError": {
+                "ErrorMessage": (
+                    "Athena couldn't commit the changes to the Iceberg table because the AWS Glue "
+                    "Data Catalog rejected the request."
+                ),
+                "ErrorCategory": AthenaQueryFailedError.CATEGORY_USER,
+                "ErrorType": AthenaQueryFailedError.TYPE_ICEBERG_COMMIT_REJECTED,
+                "Retryable": False,
+            },
+        }
+    }
+}
+STATE_EVENT_OTHER_ERROR_WITH_ICEBERG_ERROR_TYPE = {
+    "QueryExecution": {
+        "Status": {
+            "State": "FAILED",
+            "AthenaError": {
+                "ErrorMessage": "Some other error",
+                "ErrorCategory": AthenaQueryFailedError.CATEGORY_USER,
+                "ErrorType": AthenaQueryFailedError.TYPE_ICEBERG_COMMIT_REJECTED,
+                "Retryable": False,
+            },
+        }
+    }
+}
 STATE_EVENT_ERROR_WITHOUT_MESSAGE = {
     "QueryExecution": {
         "Status": {
@@ -498,11 +527,16 @@ class TestAthenaCursor:
             cursor.execute("SELECT NOW()")
         assert str(e.value) == "Runtime Error\n  Query was cancelled!"
 
-    def test_execute_retries_iceberg_commit_errors(self, cursor, athena_client, credentials):
+    @pytest.mark.parametrize(
+        "commit_error", [STATE_EVENT_ICEBERG_COMMIT_ERROR, STATE_EVENT_DUCKDB_ICEBERG_COMMIT_ERROR]
+    )
+    def test_execute_retries_iceberg_commit_errors(
+        self, cursor, athena_client, credentials, commit_error
+    ):
         state_sequence = [STATE_EVENT_QUEUED]
         state_sequence += [
             STATE_EVENT_RUNNING,
-            STATE_EVENT_ICEBERG_COMMIT_ERROR,
+            commit_error,
         ] * credentials.num_iceberg_retries
         state_sequence += [STATE_EVENT_SUCCEEDED]
         athena_client.get_query_execution = mock.Mock(side_effect=state_sequence)
@@ -522,6 +556,16 @@ class TestAthenaCursor:
         with pytest.raises(AthenaQueryFailedError) as e:
             cursor.execute("INSERT INTO time SELECT NOW()")
         assert str(e.value) == "Runtime Error\n  ICEBERG_COMMIT_ERROR: could not commit"
+
+    def test_execute_does_not_retry_other_errors_with_the_iceberg_commit_error_type(
+        self, cursor, athena_client
+    ):
+        athena_client.get_query_execution = mock.Mock(
+            side_effect=[STATE_EVENT_QUEUED, STATE_EVENT_OTHER_ERROR_WITH_ICEBERG_ERROR_TYPE]
+        )
+        with pytest.raises(AthenaQueryFailedError):
+            cursor.execute("INSERT INTO time SELECT NOW()")
+        assert athena_client.start_query_execution.call_count == 1
 
     API_REQUEST_ERROR_NAMES = [
         "TooManyRequestsException",
