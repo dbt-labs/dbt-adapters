@@ -1133,7 +1133,10 @@ class AthenaAdapter(SQLAdapter):
 
     @available
     def swap_iceberg_table(
-        self, src_relation: AthenaRelation, target_relation: AthenaRelation
+        self,
+        src_relation: AthenaRelation,
+        target_relation: AthenaRelation,
+        delete_old_data: bool = True,
     ) -> None:
         """
         Replace an Iceberg table with another Iceberg table by pointing the target's Glue
@@ -1218,7 +1221,13 @@ class AthenaAdapter(SQLAdapter):
 
         if old_location and new_location:
             if not self._s3_locations_overlap(old_location, new_location):
-                self.delete_from_s3(old_location)
+                if delete_old_data:
+                    self.delete_from_s3(old_location)
+                else:
+                    LOGGER.warning(
+                        f"native_drop is set, so the old data of {target_relation.render()} "
+                        f"at {old_location} was not deleted"
+                    )
             elif old_location.rstrip("/") != new_location.rstrip("/"):
                 LOGGER.warning(
                     f"The old data of {target_relation.render()} at {old_location} was not "

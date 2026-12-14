@@ -1159,6 +1159,21 @@ class TestAthenaAdapter:
         )
 
     @mock_aws
+    def test_swap_iceberg_table_keeps_the_old_data_when_asked_to(
+        self, mock_aws_service, dbt_debug_caplog
+    ):
+        source_relation, target_relation = self._iceberg_tables_at(
+            mock_aws_service,
+            {"source_table": "tables/target_table_v2", "target_table": "tables/target_table"},
+        )
+        self.adapter.swap_iceberg_table(source_relation, target_relation, delete_old_data=False)
+        assert len(self._s3_keys()) == 2
+        assert (
+            f"the old data of {target_relation.render()} at s3://{BUCKET}/tables/target_table "
+            "was not deleted" in dbt_debug_caplog.getvalue()
+        )
+
+    @mock_aws
     def test_swap_iceberg_table_keeps_the_data_when_the_locations_are_the_same(
         self, mock_aws_service
     ):

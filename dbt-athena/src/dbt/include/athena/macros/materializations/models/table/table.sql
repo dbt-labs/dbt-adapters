@@ -128,7 +128,7 @@
             {{ query_result }}
           {% endcall %}
         {%- endif -%}
-        {%- do adapter.swap_iceberg_table(tmp_relation, target_relation) -%}
+        {%- do adapter.swap_iceberg_table(tmp_relation, target_relation, not config.get('native_drop', default=false)) -%}
         {%- do adapter.expire_glue_table_versions(target_relation, versions_to_keep, False) -%}
       {%- else -%}
         {%- do drop_relation(old_relation) -%}

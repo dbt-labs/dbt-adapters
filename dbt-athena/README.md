@@ -226,6 +226,9 @@ athena:
   made to manage data in S3. Data in S3 will only be cleared up for Iceberg
   tables [see AWS docs](https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg-managing-tables.html). Note that
   Iceberg DROP TABLE operations may timeout if they take longer than 60 seconds.
+  On the Athena DuckDB engine, DROP TABLE doesn't delete the data of Iceberg tables either, so with `native_drop`
+  the data of dropped and replaced tables, including Iceberg tables, remains in S3. Iceberg tables are still replaced
+  with Glue API calls, because the DuckDB engine doesn't support ALTER TABLE RENAME yet.
 - `seed_by_insert` (`default=false`)
     - Default behaviour uploads seed data to S3. This flag will create seeds using an SQL insert statement
     - Large seed files cannot use `seed_by_insert`, as the SQL insert statement would

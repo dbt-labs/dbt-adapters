@@ -116,7 +116,7 @@
     {%- endif -%}
 
     {%- if adapter.is_duckdb_engine() -%}
-      {%- do adapter.swap_iceberg_table(tmp_relation, target_relation) -%}
+      {%- do adapter.swap_iceberg_table(tmp_relation, target_relation, not config.get('native_drop', default=false)) -%}
     {%- else -%}
     -- create a backup relation
     {%- set relation_bkp = make_temp_relation(target_relation, '__bkp') -%}
