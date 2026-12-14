@@ -516,14 +516,30 @@ class AthenaResultSet(Iterator[Row]):
     FLOAT_TYPES = frozenset({"real", "float", "double"})
     DECIMAL_TYPES = frozenset({"decimal", "numeric"})
 
+    @classmethod
+    def _normalize_type_name(cls, type_name: str) -> str:
+        """
+        Lowercases a type name, and strips the parameters of a decimal type, such as
+        DuckDB's "DECIMAL(10,2)". Other parameterized and nested types, such as
+        "DECIMAL(10,2)[]" or "MAP(VARCHAR, INTEGER)", are kept whole, so that they
+        aren't converted as scalars.
+        """
+        name = type_name.strip().lower()
+        base, parenthesis, parameters = name.partition("(")
+        if (
+            parenthesis
+            and base.strip() in cls.DECIMAL_TYPES
+            and parameters.endswith(")")
+            and "(" not in parameters
+        ):
+            return base.strip()
+        return name
+
     def _convert_type(self, column_info: ColumnMetadata, datum: DatumTypeDef) -> Cell:
         if "VarCharValue" not in datum:
             return None
         value = datum["VarCharValue"]
-        # The Trino-based engines report lowercase type names ("bigint"), while
-        # the DuckDB engine reports uppercase names, some with parameters
-        # ("BIGINT", "DECIMAL(10,2)"), so compare on the normalized base name.
-        type = column_info[1].split("(", 1)[0].strip().lower()
+        type = self._normalize_type_name(column_info[1])
         if type in self.INTEGER_TYPES:
             return int(value)
         elif type in self.FLOAT_TYPES:

@@ -1351,6 +1351,25 @@ class TestAthenaCursor:
         assert rows == [(expected,)]
         assert type(rows[0][0]) is type(expected)
 
+    @pytest.mark.parametrize(
+        "type_name,value",
+        [
+            ("DECIMAL(10,2)[]", "[1.50, 2.50]"),
+            ("DECIMAL(10,2)[2]", "[1.50, 2.50]"),
+            ("INTEGER[]", "[1, 2]"),
+            ("VARCHAR[]", "[a, b]"),
+            ("MAP(VARCHAR, INTEGER)", "{a=1}"),
+            ("STRUCT(a INTEGER, b VARCHAR)", "{'a': 1, 'b': x}"),
+        ],
+    )
+    def test_fetch_returns_duckdb_engine_nested_types_as_strings(
+        self, cursor, athena_client, type_name, value
+    ):
+        page = self._create_page(athena_client, [("c", type_name)], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(value,)]
+
     @pytest.mark.parametrize("query", DDL_AND_UTILITY_QUERIES)
     def test_fetch_skips_the_header_row_of_duckdb_engine_utility_query_results(
         self, cursor, athena_client, query
