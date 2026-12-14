@@ -134,9 +134,11 @@
 
     create table {{ relation }}
     {%- if is_duckdb_engine and partitioned_by is not none %}
-    {#- The DuckDB engine takes partition columns (or Iceberg partition transforms)
-        in a PARTITIONED BY clause before the WITH clause, without data types #}
-    partitioned by ({{ partitioned_by | join(', ') }})
+    partitioned by (
+      {%- for partition in partitioned_by -%}
+        {{ partition if table_type == 'iceberg' and '(' in partition else adapter.quote(partition) }}{{ ', ' if not loop.last }}
+      {%- endfor -%}
+    )
     {%- endif %}
     with (
     {%- if is_duckdb_engine %}
