@@ -1,0 +1,84 @@
+# **what?**
+# Builds and publishes the empty 2.x adapter packages to TestPyPI.
+
+# **why?**
+# `pip install dbt-core dbt-<adapter>` must land on dbt v2. Rehearse on TestPyPI first.
+
+# **when?**
+# Manually via workflow_dispatch. Production PyPI is not wired up yet.
+
+name: "Release v2 adapters"
+run-name: "Release v2 adapters - ${{ github.actor }} - package:${{ inputs.package }}"
+
+on:
+    workflow_dispatch:
+        inputs:
+            package:
+                description: "Which package to publish"
+                type: choice
+                default: "all"
+                options:
+                    - "all"
+                    - "dbt-snowflake"
+                    - "dbt-bigquery"
+                    - "dbt-redshift"
+
+permissions:
+    contents: read
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    matrix:
+        runs-on: ubuntu-latest
+        outputs:
+            packages: ${{ steps.set.outputs.packages }}
+        steps:
+            - name: "Select packages"
+              id: set
+              env:
+                  PACKAGE: ${{ inputs.package }}
+              run: |
+                  if [[ "$PACKAGE" == "all" ]]; then
+                      echo 'packages=["dbt-snowflake","dbt-bigquery","dbt-redshift"]' >> "$GITHUB_OUTPUT"
+                  else
+                      echo "packages=[\"$PACKAGE\"]" >> "$GITHUB_OUTPUT"
+                  fi
+
+    publish-test-pypi:
+        needs: matrix
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                package: ${{ fromJSON(needs.matrix.outputs.packages) }}
+        environment:
+            name: test_pypi
+            url: https://test.pypi.org/project/${{ matrix.package }}
+        permissions:
+            # required for trusted publishing
+            id-token: write
+        steps:
+            - name: "Checkout"
+              uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # actions/checkout@v4
+
+            - name: "Set up Python"
+              uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # actions/setup-python@v6
+              with:
+                  python-version: "3.12"
+
+            - name: "Build and verify package"
+              working-directory: ./${{ matrix.package }}
+              run: |
+                  python -m pip install build twine
+                  python -m build
+                  twine check dist/*
+
+            - name: "Publish to TestPyPI"
+              uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # pypa/gh-action-pypi-publish@v1.14.2
+              with:
+                  repository-url: https://test.pypi.org/legacy/
+                  packages-dir: ./${{ matrix.package }}/dist/
+                  skip-existing: true
