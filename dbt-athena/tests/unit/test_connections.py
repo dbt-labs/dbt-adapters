@@ -1202,6 +1202,57 @@ class TestAthenaCursor:
             ),
         )
 
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (
+                "2026-12-15 09:21:53.806198+00",
+                datetime.datetime(2026, 12, 15, 9, 21, 53, 806198, tzinfo=timezone.utc),
+            ),
+            (
+                "2024-07-05 12:34:56+02",
+                datetime.datetime(
+                    2024, 7, 5, 12, 34, 56, tzinfo=timezone(datetime.timedelta(hours=2))
+                ),
+            ),
+            (
+                "2024-07-05 12:34:56.5-05:30",
+                datetime.datetime(
+                    2024,
+                    7,
+                    5,
+                    12,
+                    34,
+                    56,
+                    500000,
+                    tzinfo=timezone(-datetime.timedelta(hours=5, minutes=30)),
+                ),
+            ),
+        ],
+    )
+    def test_fetch_converts_duckdb_engine_timestamps_with_time_zone(
+        self, cursor, athena_client, value, expected
+    ):
+        page = self._create_page(athena_client, [("ts", "TIMESTAMP WITH TIME ZONE")], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(expected,)]
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            ("12:34:56+02", datetime.time(12, 34, 56, tzinfo=timezone(datetime.timedelta(hours=2)))),
+            ("12:34:56.25+00", datetime.time(12, 34, 56, 250000, tzinfo=timezone.utc)),
+        ],
+    )
+    def test_fetch_converts_duckdb_engine_times_with_time_zone(
+        self, cursor, athena_client, value, expected
+    ):
+        page = self._create_page(athena_client, [("t", "TIME WITH TIME ZONE")], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(expected,)]
+
     def test_fetch_converts_varbinary(self, cursor, athena_client):
         data = [
             ["68 65 6c 6c 6f 20 77 6f 72 6c 64"],

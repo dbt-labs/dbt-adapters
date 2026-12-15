@@ -584,7 +584,11 @@ class AthenaResultSet(Iterator[Row]):
 
     def _parse_timestamp_with_time_zone(self, value: str) -> datetime:
         try:
-            timestamp_value, tz_value = value.rsplit(" ", 1)
+            attached_offset = re.fullmatch(r"(.*\d)([+-]\d{2}(?::?\d{2})?)", value)
+            if attached_offset:
+                timestamp_value, tz_value = attached_offset.groups()
+            else:
+                timestamp_value, tz_value = value.rsplit(" ", 1)
             timestamp = self._parse_timestamp(timestamp_value)
             tz = self._parse_time_zone(tz_value)
             return timestamp.replace(tzinfo=tz)
@@ -594,6 +598,8 @@ class AthenaResultSet(Iterator[Row]):
     def _parse_time_zone(self, value: str) -> tzinfo:
         if value == "UTC":
             return timezone.utc
+        if re.fullmatch(r"[+-]\d{2}", value):
+            value += "00"
         try:
             parsed = datetime.strptime(value, "%z").tzinfo
             if parsed is not None:
