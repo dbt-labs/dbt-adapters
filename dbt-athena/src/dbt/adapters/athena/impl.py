@@ -92,6 +92,7 @@ from dbt.adapters.athena.utils import (
     get_chunks,
     is_duckdb_engine_version,
     is_valid_table_parameter_key,
+    to_duckdb_data_type,
     stringify_table_parameter_value,
 )
 from dbt.adapters.base import ConstraintSupport, PythonJobHelper, available
@@ -437,6 +438,10 @@ class AthenaAdapter(SQLAdapter):
             .get("EngineVersion", {})
             .get("EffectiveEngineVersion", None)
         )
+
+    @available
+    def duckdb_data_type(self, data_type: str) -> str:
+        return to_duckdb_data_type(data_type)
 
     @available
     def is_duckdb_engine(self) -> bool:

@@ -6,7 +6,7 @@
   {% if adapter.is_duckdb_engine() %}
     {%- for column in add_columns -%}
       {% set sql -%}
-        alter table {{ relation }} add column {{ adapter.quote(column.name) }} {{ column.data_type }}
+        alter table {{ relation }} add column {{ adapter.quote(column.name) }} {{ adapter.duckdb_data_type(column.data_type) }}
       {%- endset -%}
       {% do run_query(sql) %}
     {%- endfor -%}
@@ -54,7 +54,7 @@
     {% set sql -%}
       call glue_replace_columns('{{ relation.schema }}.{{ relation.identifier }}', {
         {%- for column in replace_columns -%}
-          '{{ column.name | replace("'", "''") }}': '{{ column.data_type }}'{{ ', ' if not loop.last }}
+          '{{ column.name | replace("'", "''") }}': '{{ adapter.duckdb_data_type(column.data_type) | replace("'", "''") }}'{{ ', ' if not loop.last }}
         {%- endfor -%}
       }, keep_comments := true)
     {%- endset -%}

@@ -70,7 +70,7 @@
   {#- do alter_relation_add_columns(relation, [ tmp_column ], table_type) -#}
   {%- if adapter.is_duckdb_engine() -%}
     {%- set add_column_query -%}
-      alter table {{ relation }} add column {{ adapter.quote(tmp_column) }} {{ new_column_type }}
+      alter table {{ relation }} add column {{ adapter.quote(tmp_column) }} {{ adapter.duckdb_data_type(new_column_type) }}
     {%- endset -%}
   {%- else -%}
     {%- set add_column_query -%}
@@ -80,7 +80,7 @@
   {%- do run_query(add_column_query) -%}
 
   {%- set update_query -%}
-    update {{ relation.render_pure() }} set {{ adapter.quote(tmp_column) }} = cast({{ adapter.quote(column_name) }} as {{ new_column_type }});
+    update {{ relation.render_pure() }} set {{ adapter.quote(tmp_column) }} = cast({{ adapter.quote(column_name) }} as {{ adapter.duckdb_data_type(new_column_type) if adapter.is_duckdb_engine() else new_column_type }});
   {%- endset -%}
   {%- do run_query(update_query) -%}
 
