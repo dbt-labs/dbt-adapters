@@ -146,7 +146,7 @@
           and always requires an explicit `location` #}
       type='{{ table_type }}',
     {%- if not is_s3_tables %}
-      location='{{ location }}',
+      location='{{ location | replace("'", "''") }}',
     {%- endif %}
     {%- else %}
       table_type='{{ table_type }}',

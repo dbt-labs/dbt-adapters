@@ -52,7 +52,7 @@
 
   {% if adapter.is_duckdb_engine() and (replace_columns | length) > 0 %}
     {% set sql -%}
-      call glue_replace_columns('{{ relation.schema }}.{{ relation.identifier }}', {
+      call glue_replace_columns('{{ (adapter.quote(relation.schema) ~ "." ~ adapter.quote(relation.identifier)) | replace("'", "''") }}', {
         {%- for column in replace_columns -%}
           '{{ column.name | replace("'", "''") }}': '{{ adapter.duckdb_data_type(column.data_type) | replace("'", "''") }}'{{ ', ' if not loop.last }}
         {%- endfor -%}
