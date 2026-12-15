@@ -63,6 +63,8 @@ For more information on using dbt with Athena, consult [the docs](https://docs.g
         - [Snapshots known issues](#snapshots-known-issues)
     - [AWS Lake Formation integration](#aws-lake-formation-integration)
     - [Python models](#python-models)
+    - [DuckDB engine](#duckdb-engine)
+        - [Known limitations on the DuckDB engine](#known-limitations-on-the-duckdb-engine)
     - [Contracts](#contracts)
     - [Contributing](#contributing)
     - [Contributors ✨](#contributors-)
@@ -154,7 +156,8 @@ A dbt profile can be configured to run against AWS Athena using the following co
 | aws_secret_access_key | Secret access key of the user performing requests                                        | Optional  | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` |
 | aws_profile_name      | Profile to use from your AWS shared credentials file                                     | Optional  | `my-profile`                               |
 | work_group            | Identifier of Athena workgroup                                                           | Optional  | `my-custom-workgroup`                      |
-| skip_workgroup_check  | Indicates if the WorkGroup check (additional AWS call) can be skipped                    | Optional  | `true`                                     |
+| skip_workgroup_check  | Indicates if the WorkGroup check (additional AWS call) can be skipped. The work group is also used to detect the engine version; when the check is skipped, the engine version is detected by running a `select 1` query on every run instead, unless `skip_engine_version_probe` is also set | Optional  | `true`                                     |
+| skip_engine_version_probe | Indicates if the `select 1` query that detects the engine version (e.g. the DuckDB engine) when the WorkGroup check is skipped or fails can be skipped. When the engine version can't be detected, Athena engine version 3 is assumed | Optional  | `true`                                     |
 | num_retries           | Number of times to retry a failing query                                                 | Optional  | `3`                                        |
 | num_boto3_retries     | Number of times to retry boto3 requests (e.g. deleting S3 files for materialized tables) | Optional  | `5`                                        |
 | num_iceberg_retries   | Number of times to retry iceberg commit queries to fix ICEBERG_COMMIT_ERROR              | Optional  | `3`                                        |
@@ -225,6 +228,9 @@ athena:
   made to manage data in S3. Data in S3 will only be cleared up for Iceberg
   tables [see AWS docs](https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg-managing-tables.html). Note that
   Iceberg DROP TABLE operations may timeout if they take longer than 60 seconds.
+  On the Athena DuckDB engine, DROP TABLE doesn't delete the data of Iceberg tables either, so with `native_drop`
+  the data of dropped and replaced tables, including Iceberg tables, remains in S3. Iceberg tables are still replaced
+  with Glue API calls, because the DuckDB engine doesn't support ALTER TABLE RENAME yet.
 - `seed_by_insert` (`default=false`)
     - Default behaviour uploads seed data to S3. This flag will create seeds using an SQL insert statement
     - Large seed files cannot use `seed_by_insert`, as the SQL insert statement would
@@ -874,6 +880,31 @@ def model(dbt, spark_session):
 
 [pre-installed list]: https://docs.aws.amazon.com/athena/latest/ug/notebooks-spark-preinstalled-python-libraries.html
 [imported manually]: https://docs.aws.amazon.com/athena/latest/ug/notebooks-import-files-libraries.html
+
+## DuckDB engine
+
+The adapter supports work groups that run the Athena DuckDB engine, as well as Athena engine version 3. The engine
+is detected from the work group (the `primary` work group when `work_group` isn't set). When `skip_workgroup_check`
+is set, or the work group can't be read, the engine is detected by running a `select 1` query, unless
+`skip_engine_version_probe` is also set. When the engine can't be detected, Athena engine version 3 is assumed.
+
+### Known limitations on the DuckDB engine
+
+The Athena DuckDB engine is in preview. For the SQL it supports, and how it differs from Athena engine version 3,
+see [Considerations and limitations](https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html#athena-duckdb-sql-considerations-and-limitations)
+and [SQL differences from Athena v3](https://docs.aws.amazon.com/athena/latest/ug/duckdb-functions-and-schemas.html)
+in the Athena documentation. Models that use features the engine doesn't support fail when they run.
+
+In addition, the adapter has these limitations on the DuckDB engine:
+
+- Python models aren't supported.
+- Iceberg tables are replaced by swapping their definitions with Glue API calls, since the engine doesn't support
+  `ALTER TABLE RENAME`. Replacing a view or a Hive table with an Iceberg table drops the old relation first.
+- Full refresh of incremental Iceberg models requires an `s3_data_naming` that ends in `unique`, and no
+  `external_location`.
+- Array, map and struct values are returned as strings.
+- With `native_drop`, the data of dropped and replaced tables stays in S3 (see `native_drop` in
+  [Table configuration](#table-configuration)).
 
 ## Contracts
 

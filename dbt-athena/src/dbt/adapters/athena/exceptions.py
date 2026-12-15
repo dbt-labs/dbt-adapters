@@ -25,6 +25,9 @@ class AthenaQueryFailedError(AthenaError):
     CATEGORY_OTHER = 3
 
     TYPE_ICEBERG_ERROR = 233
+    TYPE_ICEBERG_COMMIT_REJECTED = 1007
+
+    ICEBERG_COMMIT_REJECTED_MESSAGE = "couldn't commit the changes to the Iceberg table"
 
     error_category: Optional[int]
     error_type: Optional[int]
@@ -39,6 +42,19 @@ class AthenaQueryFailedError(AthenaError):
         self.error_category = athena_error.get("ErrorCategory", None)
         self.error_type = athena_error.get("ErrorType", None)
         self.retryable = athena_error.get("Retryable", None)
+
+    @property
+    def is_iceberg_commit_conflict(self) -> bool:
+        """
+        Whether the query failed because its commit to an Iceberg table conflicted with
+        another commit. The changes of such a query were not applied, so it can be retried.
+        """
+        message = str(self)
+        if self.error_type == self.TYPE_ICEBERG_ERROR:
+            return "ICEBERG_COMMIT_ERROR" in message
+        if self.error_type == self.TYPE_ICEBERG_COMMIT_REJECTED:
+            return self.ICEBERG_COMMIT_REJECTED_MESSAGE in message
+        return False
 
 
 # Legacy version of AthenaQueryCancelledError

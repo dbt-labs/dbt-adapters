@@ -8,6 +8,57 @@ from mypy_boto3_athena.type_defs import DataCatalogTypeDef
 from dbt.adapters.athena.constants import LOGGER
 
 
+def is_duckdb_engine_version(engine_version: Optional[str]) -> bool:
+    """
+    Whether an Athena engine version, as reported in the EffectiveEngineVersion
+    field of a work group or query execution, is the DuckDB engine.
+    """
+    return engine_version == "DuckDB"
+
+
+def to_duckdb_data_type(data_type: str) -> str:
+    """
+    Converts a Hive or Trino data type, as stored in the Glue catalog, such as
+    "array<string>", "list<string>", "map(varchar, int)" or "struct<a:int>", to DuckDB syntax,
+    such as "VARCHAR[]", "MAP(VARCHAR, int)" or "STRUCT("a" int)".
+    """
+    data_type = data_type.strip()
+    nested = re.fullmatch(r"(array|list|map|struct|row)\s*[<(](.*)[>)]", data_type, re.IGNORECASE | re.DOTALL)
+    if nested is None:
+        return "VARCHAR" if data_type.lower() == "string" else data_type
+    kind = nested.group(1).lower()
+    parts = _split_top_level(nested.group(2))
+    if kind in ("array", "list"):
+        return f"{to_duckdb_data_type(parts[0])}[]"
+    if kind == "map":
+        return f"MAP({to_duckdb_data_type(parts[0])}, {to_duckdb_data_type(parts[1])})"
+    fields = []
+    for part in parts:
+        if kind == "struct":
+            name, field_type = part.split(":", 1)
+        else:
+            name, field_type = part.strip().split(None, 1)
+        name = name.strip().strip('`"').replace('"', '""')
+        fields.append(f'"{name}" {to_duckdb_data_type(field_type)}')
+    return f"STRUCT({', '.join(fields)})"
+
+
+def _split_top_level(value: str) -> List[str]:
+    parts = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(value):
+        if character in "<(":
+            depth += 1
+        elif character in ">)":
+            depth -= 1
+        elif character == "," and depth == 0:
+            parts.append(value[start:index])
+            start = index + 1
+    parts.append(value[start:])
+    return [part.strip() for part in parts]
+
+
 def clean_sql_comment(comment: str) -> str:
     split_and_strip = [line.strip() for line in comment.split("\n")]
     return " ".join(line for line in split_and_strip if line)

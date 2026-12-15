@@ -3,11 +3,12 @@ import threading
 import time
 from functools import cached_property, lru_cache
 from hashlib import md5
-from typing import Any, Dict, NamedTuple, Optional
+from typing import Any, Callable, Dict, NamedTuple, Optional
 from uuid import UUID
 
 import boto3
 import boto3.session
+from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 from dbt_common.exceptions import DbtRuntimeError
 from dbt_common.invocation import get_invocation_id
@@ -119,6 +120,26 @@ def get_boto3_session_from_credentials(credentials: Any) -> boto3.session.Sessio
     return base_session
 
 
+def create_athena_client(
+    session: boto3.session.Session,
+    credentials: Any,
+    boto_config_factory: Callable[..., BotoConfig] = get_boto3_config,
+) -> Any:
+    """
+    Create an Athena client for the credentials' region, endpoint and retry settings.
+
+    All Athena clients must be created with this function, so that none of them skips
+    a setting such as a private endpoint.
+    """
+    client_kwargs: Dict[str, Any] = {
+        "region_name": credentials.region_name,
+        "config": boto_config_factory(num_retries=credentials.effective_num_retries),
+    }
+    if credentials.endpoint_url:
+        client_kwargs["endpoint_url"] = credentials.endpoint_url
+    return session.client("athena", **client_kwargs)
+
+
 class AthenaSparkSessionManager:
     """
     A helper class to manage Athena Spark Sessions.
@@ -188,8 +209,8 @@ class AthenaSparkSessionManager:
             Any: The Athena client object.
 
         """
-        return get_boto3_session_from_credentials(self.credentials).client(
-            "athena", config=get_boto3_config(num_retries=self.credentials.effective_num_retries)
+        return create_athena_client(
+            get_boto3_session_from_credentials(self.credentials), self.credentials
         )
 
     @cached_property

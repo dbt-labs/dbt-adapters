@@ -1,4 +1,5 @@
 import datetime
+from decimal import Decimal
 from datetime import timezone
 from zoneinfo import ZoneInfo
 import math
@@ -206,6 +207,35 @@ STATE_EVENT_ICEBERG_COMMIT_ERROR = {
                 "ErrorMessage": "ICEBERG_COMMIT_ERROR: could not commit",
                 "ErrorCategory": AthenaQueryFailedError.CATEGORY_USER,
                 "ErrorType": AthenaQueryFailedError.TYPE_ICEBERG_ERROR,
+                "Retryable": False,
+            },
+        }
+    }
+}
+STATE_EVENT_DUCKDB_ICEBERG_COMMIT_ERROR = {
+    "QueryExecution": {
+        "Status": {
+            "State": "FAILED",
+            "AthenaError": {
+                "ErrorMessage": (
+                    "Athena couldn't commit the changes to the Iceberg table because the AWS Glue "
+                    "Data Catalog rejected the request."
+                ),
+                "ErrorCategory": AthenaQueryFailedError.CATEGORY_USER,
+                "ErrorType": AthenaQueryFailedError.TYPE_ICEBERG_COMMIT_REJECTED,
+                "Retryable": False,
+            },
+        }
+    }
+}
+STATE_EVENT_OTHER_ERROR_WITH_ICEBERG_ERROR_TYPE = {
+    "QueryExecution": {
+        "Status": {
+            "State": "FAILED",
+            "AthenaError": {
+                "ErrorMessage": "Some other error",
+                "ErrorCategory": AthenaQueryFailedError.CATEGORY_USER,
+                "ErrorType": AthenaQueryFailedError.TYPE_ICEBERG_COMMIT_REJECTED,
                 "Retryable": False,
             },
         }
@@ -497,11 +527,16 @@ class TestAthenaCursor:
             cursor.execute("SELECT NOW()")
         assert str(e.value) == "Runtime Error\n  Query was cancelled!"
 
-    def test_execute_retries_iceberg_commit_errors(self, cursor, athena_client, credentials):
+    @pytest.mark.parametrize(
+        "commit_error", [STATE_EVENT_ICEBERG_COMMIT_ERROR, STATE_EVENT_DUCKDB_ICEBERG_COMMIT_ERROR]
+    )
+    def test_execute_retries_iceberg_commit_errors(
+        self, cursor, athena_client, credentials, commit_error
+    ):
         state_sequence = [STATE_EVENT_QUEUED]
         state_sequence += [
             STATE_EVENT_RUNNING,
-            STATE_EVENT_ICEBERG_COMMIT_ERROR,
+            commit_error,
         ] * credentials.num_iceberg_retries
         state_sequence += [STATE_EVENT_SUCCEEDED]
         athena_client.get_query_execution = mock.Mock(side_effect=state_sequence)
@@ -521,6 +556,16 @@ class TestAthenaCursor:
         with pytest.raises(AthenaQueryFailedError) as e:
             cursor.execute("INSERT INTO time SELECT NOW()")
         assert str(e.value) == "Runtime Error\n  ICEBERG_COMMIT_ERROR: could not commit"
+
+    def test_execute_does_not_retry_other_errors_with_the_iceberg_commit_error_type(
+        self, cursor, athena_client
+    ):
+        athena_client.get_query_execution = mock.Mock(
+            side_effect=[STATE_EVENT_QUEUED, STATE_EVENT_OTHER_ERROR_WITH_ICEBERG_ERROR_TYPE]
+        )
+        with pytest.raises(AthenaQueryFailedError):
+            cursor.execute("INSERT INTO time SELECT NOW()")
+        assert athena_client.start_query_execution.call_count == 1
 
     API_REQUEST_ERROR_NAMES = [
         "TooManyRequestsException",
@@ -1157,6 +1202,57 @@ class TestAthenaCursor:
             ),
         )
 
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (
+                "2026-12-15 09:21:53.806198+00",
+                datetime.datetime(2026, 12, 15, 9, 21, 53, 806198, tzinfo=timezone.utc),
+            ),
+            (
+                "2024-07-05 12:34:56+02",
+                datetime.datetime(
+                    2024, 7, 5, 12, 34, 56, tzinfo=timezone(datetime.timedelta(hours=2))
+                ),
+            ),
+            (
+                "2024-07-05 12:34:56.5-05:30",
+                datetime.datetime(
+                    2024,
+                    7,
+                    5,
+                    12,
+                    34,
+                    56,
+                    500000,
+                    tzinfo=timezone(-datetime.timedelta(hours=5, minutes=30)),
+                ),
+            ),
+        ],
+    )
+    def test_fetch_converts_duckdb_engine_timestamps_with_time_zone(
+        self, cursor, athena_client, value, expected
+    ):
+        page = self._create_page(athena_client, [("ts", "TIMESTAMP WITH TIME ZONE")], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(expected,)]
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            ("12:34:56+02", datetime.time(12, 34, 56, tzinfo=timezone(datetime.timedelta(hours=2)))),
+            ("12:34:56.25+00", datetime.time(12, 34, 56, 250000, tzinfo=timezone.utc)),
+        ],
+    )
+    def test_fetch_converts_duckdb_engine_times_with_time_zone(
+        self, cursor, athena_client, value, expected
+    ):
+        page = self._create_page(athena_client, [("t", "TIME WITH TIME ZONE")], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(expected,)]
+
     def test_fetch_converts_varbinary(self, cursor, athena_client):
         data = [
             ["68 65 6c 6c 6f 20 77 6f 72 6c 64"],
@@ -1293,3 +1389,120 @@ class TestAthenaCursor:
         cursor.execute("SELECT * FROM table")
         rows = list(cursor.fetchall())
         assert rows == [(None,) * len(types)]
+
+    def test_query_id_is_the_query_execution_id(self, cursor):
+        assert cursor.query_id is None
+        cursor.execute("SELECT 1")
+        assert cursor.query_id == "1234-abcd"
+
+    def test_fetch_converts_decimals(self, cursor, athena_client):
+        data = [["1.5"], ["-0.25"], ["12345678901234567890.123"]]
+        page = self._create_page(athena_client, [("n", "decimal")], data)
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        rows = list(cursor.fetchall())
+        assert rows == [
+            (Decimal("1.5"),),
+            (Decimal("-0.25"),),
+            (Decimal("12345678901234567890.123"),),
+        ]
+
+    def test_fetch_converts_reals(self, cursor, athena_client):
+        page = self._create_page(athena_client, [("n", "real")], [["1.5"]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(1.5,)]
+
+    @pytest.mark.parametrize(
+        "type_name,value,expected",
+        [
+            ("TINYINT", "1", 1),
+            ("SMALLINT", "1", 1),
+            ("INTEGER", "-1", -1),
+            ("BIGINT", "9223372036854775807", 9223372036854775807),
+            ("HUGEINT", "170141183460469231731687303715884105727", 2**127 - 1),
+            ("UTINYINT", "255", 255),
+            ("USMALLINT", "65535", 65535),
+            ("UINTEGER", "4294967295", 4294967295),
+            ("UBIGINT", "18446744073709551615", 2**64 - 1),
+            ("UHUGEINT", "1", 1),
+            ("FLOAT", "1.5", 1.5),
+            ("DOUBLE", "1.5", 1.5),
+            ("DECIMAL(2,1)", "1.5", Decimal("1.5")),
+            ("DECIMAL(38, 10)", "-12.3400000000", Decimal("-12.3400000000")),
+            ("BOOLEAN", "true", True),
+            ("BOOLEAN", "false", False),
+            ("DATE", "2024-01-02", datetime.date(2024, 1, 2)),
+            ("VARCHAR", "abc", "abc"),
+        ],
+    )
+    def test_fetch_converts_duckdb_engine_types(
+        self, cursor, athena_client, type_name, value, expected
+    ):
+        page = self._create_page(athena_client, [("c", type_name)], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        rows = list(cursor.fetchall())
+        assert rows == [(expected,)]
+        assert type(rows[0][0]) is type(expected)
+
+    @pytest.mark.parametrize(
+        "type_name,value",
+        [
+            ("DECIMAL(10,2)[]", "[1.50, 2.50]"),
+            ("DECIMAL(10,2)[2]", "[1.50, 2.50]"),
+            ("INTEGER[]", "[1, 2]"),
+            ("VARCHAR[]", "[a, b]"),
+            ("MAP(VARCHAR, INTEGER)", "{a=1}"),
+            ("STRUCT(a INTEGER, b VARCHAR)", "{'a': 1, 'b': x}"),
+        ],
+    )
+    def test_fetch_returns_duckdb_engine_nested_types_as_strings(
+        self, cursor, athena_client, type_name, value
+    ):
+        page = self._create_page(athena_client, [("c", type_name)], [[value]])
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("SELECT * FROM table")
+        assert list(cursor.fetchall()) == [(value,)]
+
+    @pytest.mark.parametrize("query", DDL_AND_UTILITY_QUERIES)
+    def test_fetch_skips_the_header_row_of_duckdb_engine_utility_query_results(
+        self, cursor, athena_client, query
+    ):
+        statement_type, statement_subtype, query_string = query
+        page = self._create_page(athena_client, [("explain_key", "VARCHAR")], [["physical_plan"]])
+        query_execution = self._utility_query_execution(statement_type, statement_subtype)
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "SelectedEngineVersion": "DuckDB",
+            "EffectiveEngineVersion": "DuckDB",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute(query_string)
+        assert cursor.fetchall() == [("physical_plan",)]
+
+    def test_fetch_handles_duckdb_engine_ddl_results_without_rows(self, cursor, athena_client):
+        page = self._create_page(athena_client, [("Count", "BIGINT")], [])
+        query_execution = self._utility_query_execution("DDL", "CREATE_VIEW")
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "EffectiveEngineVersion": "DuckDB",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("CREATE VIEW v AS SELECT 1")
+        assert cursor.fetchall() == []
+
+    def test_fetch_does_not_skip_the_first_row_of_trino_engine_utility_query_results(
+        self, cursor, athena_client
+    ):
+        page = self._create_page(
+            athena_client, [("_", "string")], [["row0"]], include_header=False
+        )
+        query_execution = self._utility_query_execution("UTILITY", "DESCRIBE_TABLE")
+        query_execution.return_value["QueryExecution"]["EngineVersion"] = {
+            "EffectiveEngineVersion": "Athena engine version 3",
+        }
+        athena_client.get_query_execution = query_execution
+        athena_client.get_query_results = mock.Mock(return_value=page)
+        cursor.execute("DESCRIBE some_table")
+        assert cursor.fetchall() == [("row0",)]

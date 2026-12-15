@@ -39,7 +39,7 @@ from typing_extensions import Self
 
 from dbt.adapters.athena.config import get_boto3_config
 from dbt.adapters.athena.constants import LOGGER
-from dbt.adapters.athena.exceptions import CancelledQueryException
+from dbt.adapters.athena.exceptions import AthenaQueryFailedError, CancelledQueryException
 from dbt.adapters.athena.query_headers import AthenaMacroQueryStringSetter
 from dbt.adapters.athena.session import get_boto3_session
 from dbt.adapters.contracts.connection import (
@@ -63,6 +63,7 @@ class AthenaCredentials(Credentials):
     endpoint_url: Optional[str] = None
     work_group: Optional[str] = None
     skip_workgroup_check: bool = False
+    skip_engine_version_probe: bool = False
     aws_profile_name: Optional[str] = None
     aws_access_key_id: Optional[str] = None
     aws_secret_access_key: Optional[str] = None
@@ -109,6 +110,7 @@ class AthenaCredentials(Credentials):
             "s3_staging_dir",
             "work_group",
             "skip_workgroup_check",
+            "skip_engine_version_probe",
             "region_name",
             "database",
             "schema",
@@ -229,7 +231,10 @@ class AthenaCursor(Cursor):
 
             @retry(
                 # Nested retry is needed to handle ICEBERG_COMMIT_ERROR for parallel inserts
-                retry=retry_if_exception(lambda e: "ICEBERG_COMMIT_ERROR" in str(e)),
+                retry=retry_if_exception(
+                    lambda e: "ICEBERG_COMMIT_ERROR" in str(e)
+                    or AthenaQueryFailedError.ICEBERG_COMMIT_REJECTED_MESSAGE in str(e)
+                ),
                 stop=stop_after_attempt(num_iceberg_retries),
                 wait=wait_random_exponential(
                     multiplier=num_iceberg_retries,
@@ -355,6 +360,7 @@ class AthenaConnectionManager(SQLConnectionManager):
             rows_affected=rowcount,
             code=code,
             data_scanned_in_bytes=data_scanned_in_bytes,
+            query_id=cursor.query_id,
         )
 
     @staticmethod

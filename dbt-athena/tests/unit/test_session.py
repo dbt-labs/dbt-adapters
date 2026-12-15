@@ -1,4 +1,6 @@
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import ANY, Mock, patch, MagicMock
 from uuid import UUID
 
@@ -9,6 +11,7 @@ from dbt_common.exceptions import DbtRuntimeError
 
 from dbt.adapters.athena import AthenaCredentials
 from dbt.adapters.athena.session import (
+    create_athena_client,
     AthenaSparkSessionManager,
     _EXPIRY_BUFFER_SECONDS,
     _get_assume_role_session,
@@ -53,6 +56,51 @@ class TestSession:
         session = get_boto3_session(connection)
         assert session.region_name == "eu-west-1"
         assert session.profile_name == boto_profile_name
+
+
+class TestCreateAthenaClient:
+    def _credentials(self, **kwargs):
+        return AthenaCredentials(
+            database="my_database",
+            schema="my_schema",
+            s3_staging_dir="s3://my-bucket/staging/",
+            region_name="eu-west-1",
+            num_retries=7,
+            **kwargs,
+        )
+
+    def test_uses_the_region_and_retry_settings(self):
+        session = Mock()
+        boto_config_factory = Mock(return_value="the-config")
+        create_athena_client(session, self._credentials(), boto_config_factory)
+        boto_config_factory.assert_called_once_with(num_retries=7)
+        session.client.assert_called_once_with(
+            "athena", region_name="eu-west-1", config="the-config"
+        )
+
+    def test_uses_the_endpoint_url_when_configured(self):
+        session = Mock()
+        credentials = self._credentials(endpoint_url="https://athena.vpce.example.com")
+        create_athena_client(session, credentials, Mock(return_value="the-config"))
+        session.client.assert_called_once_with(
+            "athena",
+            region_name="eu-west-1",
+            config="the-config",
+            endpoint_url="https://athena.vpce.example.com",
+        )
+
+    def test_all_athena_clients_are_created_with_create_athena_client(self):
+        source_root = Path(__file__).parents[2] / "src" / "dbt" / "adapters" / "athena"
+        direct_client_creation = re.compile(r"\.client\(\s*[\"']athena[\"']")
+        offenders = []
+        for path in source_root.glob("*.py"):
+            source = path.read_text()
+            if path.name == "session.py":
+                function = source.index("def create_athena_client(")
+                source = source[:function] + source[source.index("\nclass ", function) :]
+            if direct_client_creation.search(source):
+                offenders.append(path.name)
+        assert offenders == [], f"create Athena clients with create_athena_client: {offenders}"
 
 
 class TestAssumeRoleSession:

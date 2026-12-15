@@ -4,8 +4,10 @@ from dbt.adapters.athena.utils import (
     clean_sql_comment,
     ellipsis_comment,
     get_chunks,
+    is_duckdb_engine_version,
     is_valid_table_parameter_key,
     stringify_table_parameter_value,
+    to_duckdb_data_type,
 )
 
 
@@ -70,3 +72,42 @@ def test_get_chunks_more_elements_than_chunk():
 )
 def test_ellipsis_comment(max_len, expected):
     assert expected == ellipsis_comment("abc def ghi", max_len=max_len)
+
+
+@pytest.mark.parametrize(
+    "engine_version,expected",
+    [
+        ("DuckDB", True),
+        ("duckdb", False),
+        ("DuckDB engine version 1", False),
+        ("Athena engine version 3", False),
+        ("AUTO", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_duckdb_engine_version(engine_version, expected):
+    assert is_duckdb_engine_version(engine_version) is expected
+
+
+@pytest.mark.parametrize(
+    "data_type,expected",
+    [
+        ("string", "VARCHAR"),
+        ("bigint", "bigint"),
+        ("decimal(10,2)", "decimal(10,2)"),
+        ("varchar", "varchar"),
+        ("array<string>", "VARCHAR[]"),
+        ("array(varchar)", "varchar[]"),
+        ("array<array<int>>", "int[][]"),
+        ("list<string>", "VARCHAR[]"),
+        ("map<string,int>", "MAP(VARCHAR, int)"),
+        ("map(varchar, array(bigint))", "MAP(varchar, bigint[])"),
+        ("struct<a:int,b:string>", 'STRUCT("a" int, "b" VARCHAR)'),
+        ("struct<a:map<string,decimal(10,2)>>", 'STRUCT("a" MAP(VARCHAR, decimal(10,2)))'),
+        ("row(a integer, b varchar)", 'STRUCT("a" integer, "b" varchar)'),
+        ("array<struct<a:int>>", 'STRUCT("a" int)[]'),
+    ],
+)
+def test_to_duckdb_data_type(data_type, expected):
+    assert to_duckdb_data_type(data_type) == expected
