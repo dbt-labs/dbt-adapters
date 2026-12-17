@@ -2,9 +2,9 @@ import pytest
 from dbt.tests.util import run_dbt
 
 
-@pytest.mark.parametrize("enforced, expected_width", [(True, 3), (False, 4)])
+@pytest.mark.parametrize("enforced, expected_width", [(True, 3), (False, 4)], scope="class")
 class TestIncrementalContract:
-    @pytest.fixture
+    @pytest.fixture(scope="class")
     def models(self, enforced):
         return {
             "codes.sql": """
@@ -26,7 +26,7 @@ models:
         }
 
     def test_incremental_column_width(self, project, expected_width):
-        run_dbt(["run"])
+        run_dbt(["run", "--full-refresh"])
         run_dbt(["run"])
         table = f"{project.database}.{project.test_schema}.codes"
         column = project.run_sql(f"describe table {table}", fetch="one")
