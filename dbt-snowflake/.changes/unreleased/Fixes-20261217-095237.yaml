@@ -1,0 +1,6 @@
+kind: Fixes
+body: Skip automatic string column expansion on incremental runs when the model enforces a contract.
+time: 2026-12-17T09:52:37.912569+05:30
+custom:
+    Author: itsnamangoyal
+    Issue: N/A
