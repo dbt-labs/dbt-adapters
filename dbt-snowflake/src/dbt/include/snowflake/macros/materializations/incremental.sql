@@ -215,15 +215,7 @@
         {%- endcall -%}
     {% endif %}
 
-    {% if expand_incremental_target_column_types is defined %}
-      {% do expand_incremental_target_column_types(tmp_relation, target_relation) %}
-    {% else %}
-      {# Keep older dbt-adapters releases compatible until the minimum version includes the macro. #}
-      {% set contract_config = config.get('contract') %}
-      {% if not contract_config or not contract_config.enforced %}
-        {% do adapter.expand_target_column_types(from_relation=tmp_relation, to_relation=target_relation) %}
-      {% endif %}
-    {% endif %}
+    {% do expand_incremental_target_column_types(tmp_relation, target_relation) %}
     {#-- Process schema changes. Returns dict of changes if successful. Use source columns for upserting/merging --#}
     {% set dest_columns = process_schema_changes(on_schema_change, tmp_relation, existing_relation) %}
     {% if not dest_columns %}
