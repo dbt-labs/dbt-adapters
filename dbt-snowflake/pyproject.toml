@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dbt-snowflake"
-version = "2.0.0a1"
+version = "2.0.0"
 description = "The Snowflake adapter plugin for dbt. In v2 this is an empty package that installs dbt."
 readme = "README.md"
 keywords = ["dbt", "adapter", "adapters", "database", "elt", "dbt-core", "dbt Core", "dbt Cloud", "dbt Labs", "snowflake"]
@@ -24,8 +24,8 @@ classifiers = [
 ]
 # No code ships here; the adapter lives in the dbt v2 engine.
 dependencies = [
-    "dbt>=2.0.0a1",
-    "dbt-core>=2.0.0a1",
+    "dbt>=2.1.1",
+    "dbt-core>=2",
 ]
 
 [project.urls]
