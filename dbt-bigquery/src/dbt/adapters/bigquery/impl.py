@@ -875,8 +875,10 @@ class BigQueryAdapter(BaseAdapter):
     def apply_row_access_policies(self, relation, raw_policies) -> None:
         """Reconcile a table's row access policies with the `row_access_policies` config.
 
-        When the config is not set, existing policies are left alone. When it is set
-        (including an empty list), dbt owns the full set of policies on the table:
+        When the config is not set, dbt does not manage policies and leaves existing ones
+        alone, the same way a removed `grants` config is handled. (A table rebuild still
+        loses them, because BigQuery drops policies on CREATE OR REPLACE TABLE.) When it
+        is set, including an empty list, dbt owns the full set of policies on the table:
 
         1. Every declared policy is applied with CREATE OR REPLACE, which is atomic,
            so the table never passes through a state with no policy.

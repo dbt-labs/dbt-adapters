@@ -171,7 +171,10 @@
 {% endmacro %}
 
 {% macro bigquery__reject_row_access_policies(materialization_name) %}
-  {%- if config.get('row_access_policies', none) is not none -%}
+  {#-- An empty list is allowed: views never carry policies, so "no policies" already
+       holds. This lets a folder-level `+row_access_policies: []` cover mixed folders. --#}
+  {%- set row_access_policies = config.get('row_access_policies', none) -%}
+  {%- if row_access_policies is not none and row_access_policies != [] -%}
     {{ exceptions.raise_compiler_error(
         "row_access_policies is only supported on table and incremental models, not on "
         ~ materialization_name ~ " models. BigQuery views already apply the row access "
