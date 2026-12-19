@@ -9,12 +9,11 @@
     {% elif datepart == 'day' %}
         (({{second_date}})::date - ({{first_date}})::date)
     {% elif datepart == 'week' %}
-        ({{ datediff(first_date, second_date, 'day') }} / 7 + case
-            when date_part('dow', ({{first_date}})::timestamp) <= date_part('dow', ({{second_date}})::timestamp) then
-                case when {{first_date}} <= {{second_date}} then 0 else -1 end
-            else
-                case when {{first_date}} <= {{second_date}} then 1 else 0 end
-        end)
+        {#- Weeks start on Sunday: move both dates back to the Sunday that starts their week,
+            then count the weeks between those Sundays. This gives the same answer going
+            forward and backward, e.g. Wednesday to the Wednesday before is -1 week -#}
+        (((({{second_date}})::date - date_part('dow', ({{second_date}})::timestamp)::integer)
+            - (({{first_date}})::date - date_part('dow', ({{first_date}})::timestamp)::integer)) / 7)
     {% elif datepart == 'hour' %}
         ({{ datediff(first_date, second_date, 'day') }} * 24 + date_part('hour', ({{second_date}})::timestamp) - date_part('hour', ({{first_date}})::timestamp))
     {% elif datepart == 'minute' %}
