@@ -1,0 +1,6 @@
+kind: Fixes
+body: Count `datediff` weeks correctly when the first date is after the second and both fall on the same weekday
+time: 2026-12-19T12:23:00.000000+03:00
+custom:
+  Author: yaren-atici
+  Issue: "2399"
