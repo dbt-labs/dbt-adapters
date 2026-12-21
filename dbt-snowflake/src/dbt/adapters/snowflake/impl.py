@@ -30,11 +30,7 @@ from dbt.adapters.sql import SQLAdapter
 from dbt.adapters.events.types import ColTypeChange
 from dbt.adapters.exceptions import ApproximateMatchError
 from dbt.adapters.cache import _make_ref_key_dict
-from dbt.adapters.sql.impl import (
-    LIST_SCHEMAS_MACRO_NAME,
-    LIST_RELATIONS_MACRO_NAME,
-    LIST_FUNCTION_RELATIONS_MACRO_NAME,
-)
+from dbt.adapters.sql.impl import LIST_SCHEMAS_MACRO_NAME, LIST_RELATIONS_MACRO_NAME
 from dbt_common.contracts.constraints import ConstraintType
 from dbt_common.contracts.metadata import (
     TableMetadata,
@@ -68,6 +64,7 @@ from dbt.adapters.snowflake import SnowflakeRelation
 import agate
 
 SHOW_OBJECT_METADATA_MACRO_NAME = "snowflake__show_object_metadata"
+LIST_FUNCTIONS_FOR_CACHE_MACRO_NAME = "snowflake__list_functions_for_cache"
 
 
 def _sql_literal(value: Optional[str]) -> str:
@@ -533,7 +530,7 @@ class SnowflakeAdapter(SQLAdapter):
         try:
             schema_objects = self.execute_macro(LIST_RELATIONS_MACRO_NAME, kwargs=kwargs)
             schema_functions = self.execute_macro(
-                LIST_FUNCTION_RELATIONS_MACRO_NAME, kwargs=kwargs
+                LIST_FUNCTIONS_FOR_CACHE_MACRO_NAME, kwargs=kwargs
             )
         except DbtDatabaseError as exc:
             # if the schema doesn't exist, we just want to return.
@@ -553,12 +550,8 @@ class SnowflakeAdapter(SQLAdapter):
             "is_dynamic",
             "is_iceberg",
         ]
-        function_columns = ["catalog_name", "schema_name", "name", "is_builtin"]
         schema_objects = schema_objects.rename(
             column_names=[col.lower() for col in schema_objects.column_names]
-        )
-        schema_functions = schema_functions.rename(
-            column_names=[col.lower() for col in schema_functions.column_names]
         )
         # Accounts without the interactive-table feature omit this column, and agate's
         # .select() raises on a missing one -- which would break list_relations for the whole schema.
@@ -568,6 +561,13 @@ class SnowflakeAdapter(SQLAdapter):
             self._parse_list_relations_result(obj)
             for obj in schema_objects.select(tabular_columns)
         ]
+        if schema_functions is None:
+            return tabular_relations
+
+        function_columns = ["catalog_name", "schema_name", "name", "is_builtin"]
+        schema_functions = schema_functions.rename(
+            column_names=[col.lower() for col in schema_functions.column_names]
+        )
         function_relations = [
             self._parse_list_function_relations_result(obj)
             for obj in schema_functions.select(function_columns)

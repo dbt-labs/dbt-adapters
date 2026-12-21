@@ -1002,6 +1002,55 @@ class TestSnowflakeAdapter(unittest.TestCase):
             assert relation.render() == '"MY_CLD"."my_schema"."my_table"'
             execute.assert_not_called()
 
+    def test_list_relations_function_discovery(self):
+        schema = self.adapter.Relation.create(database="DB", schema="PUBLIC")
+        objects = agate.Table(
+            [("DB", "PUBLIC", "ITEM", "TABLE", "N", "N")],
+            ["database_name", "schema_name", "name", "kind", "is_dynamic", "is_iceberg"],
+            column_types=[agate.Text()] * 6,
+        )
+        functions = agate.Table(
+            [("DB", "PUBLIC", "DOUBLE_PRICE", "N")],
+            ["catalog_name", "schema_name", "name", "is_builtin"],
+            column_types=[agate.Text()] * 4,
+        )
+        # Core exposes functions separately from the nodes used to populate the cache.
+        for graph, flags, expect_functions in [
+            ({"functions": {}}, {}, False),
+            ({"functions": {"function.X.double_price": {}}}, {}, True),
+            ({"functions": {}}, {"list_function_relations": True}, True),
+            ({}, {}, True),
+        ]:
+            with self.subTest(graph=graph, flags=flags):
+                self.adapter.get_macro_resolver().flat_graph = graph
+                with (
+                    mock.patch.dict(self.config.flags, flags),
+                    mock.patch.object(self.adapter.connections, "execute") as execute,
+                ):
+                    execute.side_effect = [("OK", objects), ("OK", functions)]
+                    relations = self.adapter.list_relations_without_caching(schema)
+
+                queries = [call.kwargs["sql"].strip().lower() for call in execute.call_args_list]
+                assert queries[0].startswith("show objects in ")
+                if expect_functions:
+                    assert len(queries) == 2
+                    assert queries[1].startswith("show user functions in ")
+                    assert [r.identifier for r in relations] == ["ITEM", "DOUBLE_PRICE"]
+                else:
+                    assert len(queries) == 1
+                    assert [r.identifier for r in relations] == ["ITEM"]
+
+    def test_explicit_function_listing_without_project_functions(self):
+        self.adapter.get_macro_resolver().flat_graph = {"functions": {}}
+        functions = agate.Table([], ["catalog_name", "schema_name", "name", "is_builtin"])
+        with mock.patch.object(
+            self.adapter.connections, "execute", return_value=("OK", functions)
+        ):
+            result = self.adapter.execute_macro(
+                "list_function_relations_without_caching", kwargs={"schema_relation": "DB.PUBLIC"}
+            )
+        assert result is functions
+
     def test_normalize_show_objects_result_fixes_type_mismatch(self):
         # Simulate the type mismatch that occurs across paginated SHOW OBJECTS pages.
         # Page 1: tables have numeric `rows` — we construct with Number to simulate this.

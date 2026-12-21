@@ -1,0 +1,6 @@
+kind: Fixes
+body: 'Skip `SHOW USER FUNCTIONS` during schema listing for projects without dbt functions. Set `flags.list_function_relations: true` to include functions managed outside dbt.'
+time: 2026-12-21T16:22:55.144687+05:30
+custom:
+    Author: sriramr98
+    Issue: "2106"
