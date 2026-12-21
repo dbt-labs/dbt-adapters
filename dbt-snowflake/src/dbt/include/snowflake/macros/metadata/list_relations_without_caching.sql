@@ -68,6 +68,20 @@ show objects in {{ schema }}
 {% endmacro %}
 
 
+{% macro snowflake__list_functions_for_cache(schema_relation) %}
+
+    {# Keep discovery enabled when Core doesn't expose functions in the graph,
+       or when a project needs to discover functions managed outside dbt. #}
+    {%- if graph.functions is defined and not graph.functions
+          and not adapter.config.flags.get('list_function_relations', false) -%}
+        {%- do return(none) -%}
+    {%- endif -%}
+
+    {%- do return(list_function_relations_without_caching(schema_relation)) -%}
+
+{% endmacro %}
+
+
 {% macro snowflake__list_function_relations_without_caching(schema_relation) %}
 
     {%- if schema_relation is string -%}
