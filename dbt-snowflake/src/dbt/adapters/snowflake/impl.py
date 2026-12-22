@@ -295,6 +295,26 @@ class SnowflakeAdapter(SQLAdapter):
             {"identifier": identifier, "schema": schema, "database": database}
         )
 
+    @available
+    def cache_added(self, relation: Optional[BaseRelation]) -> str:
+        return super().cache_added(self._as_stored_in_snowflake(relation))
+
+    @available
+    def cache_renamed(
+        self,
+        from_relation: Optional[BaseRelation],
+        to_relation: Optional[BaseRelation],
+    ) -> str:
+        return super().cache_renamed(from_relation, self._as_stored_in_snowflake(to_relation))
+
+    @staticmethod
+    def _as_stored_in_snowflake(relation: Optional[BaseRelation]) -> Optional[BaseRelation]:
+        # Snowflake stores unquoted names in uppercase. Cache them that way, as SHOW OBJECTS
+        # lists them, so that the uppercased search in _make_match_kwargs matches exactly.
+        if isinstance(relation, SnowflakeRelation):
+            return relation.as_case_sensitive()
+        return relation
+
     def _is_quoted(self, identifier: str) -> bool:
         return (
             identifier is not None
