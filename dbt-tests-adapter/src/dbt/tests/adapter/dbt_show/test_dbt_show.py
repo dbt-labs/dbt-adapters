@@ -7,6 +7,9 @@ from dbt.tests.util import run_dbt
 
 # -- Below we define base classes for tests you import based on if your adapter supports dbt show or not --
 class BaseShowLimit:
+    # Adapters without ephemeral models can override this query and the models fixture.
+    inline_sql = fixtures.models__second_ephemeral_model
+
     @pytest.fixture(scope="class")
     def models(self):
         return {
@@ -28,7 +31,7 @@ class BaseShowLimit:
     )
     def test_limit(self, project, args, expected):
         run_dbt(["build"])
-        dbt_args = ["show", "--inline", fixtures.models__second_ephemeral_model, *args]
+        dbt_args = ["show", "--inline", self.inline_sql, *args]
         results = run_dbt(dbt_args)
         assert len(results.results[0].agate_table) == expected
         limit = results.args.get("limit")
