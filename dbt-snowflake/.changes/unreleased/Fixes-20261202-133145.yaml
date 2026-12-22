@@ -1,0 +1,6 @@
+kind: Fixes
+body: Fetch a query's result again when downloading a result chunk fails partway through on snowflake-connector-python 5.x, which does not retry it (4.x does), instead of failing with error 252005 `Failed to convert rows`.
+time: 2026-12-02T13:31:45.597490+05:30
+custom:
+    Author: tauhid621
+    Issue: "2377"
