@@ -1,0 +1,6 @@
+kind: Under the Hood
+body: Allow adapters to override the compiled SQL assertion in BaseShowLimit for dialects such as SELECT TOP.
+time: 2026-12-22T11:40:34.811586+05:30
+custom:
+    Author: sriramr98
+    Issue: "2402"
