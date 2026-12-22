@@ -11,8 +11,9 @@
 {% endmacro %}
 
 {#
-    Not necessarily a true subquery anymore. Now, merely a query subordinate
-    to the calling macro.
+    Override <adapter>__get_limit_sql(sql, limit) to limit the full query.
+    For example, a dialect using SELECT TOP can insert the limit into the
+    outer SELECT while leaving CTEs and nested queries unchanged.
 #}
 {%- macro get_limit_subquery_sql(sql, limit) -%}
   {{ adapter.dispatch('get_limit_sql', 'dbt')(sql, limit) }}

@@ -31,10 +31,13 @@ class BaseShowLimit:
         dbt_args = ["show", "--inline", fixtures.models__second_ephemeral_model, *args]
         results = run_dbt(dbt_args)
         assert len(results.results[0].agate_table) == expected
-        # ensure limit was injected in compiled_code when limit specified in command args
         limit = results.args.get("limit")
         if limit > 0:
-            assert f"limit {limit}" in results.results[0].node.compiled_code
+            self.assert_limit_sql(results.results[0].node.compiled_code, limit)
+
+    def assert_limit_sql(self, compiled_code: str, limit: int) -> None:
+        """Override this assertion for dialects that use syntax such as SELECT TOP."""
+        assert f"limit {limit}" in compiled_code
 
 
 class BaseShowSqlHeader:
