@@ -920,6 +920,41 @@ class TestSnowflakeAdapter(unittest.TestCase):
             relation = self.adapter.get_relation('"test_database"', "test_schema", '"test_TABLE"')
             assert relation.render() == "test_database.test_schema.test_TABLE"
 
+    def _cache_lookup_relations(self):
+        # SHOW OBJECTS returns the stored (uppercase) names, cached with every part quoted
+        shown = SnowflakeAdapter.Relation.create(
+            database="TEST_DATABASE",
+            schema="TEST_SCHEMA",
+            identifier="FCT_MY_MODEL__DBT_TMP",
+            quote_policy={"database": True, "schema": True, "identifier": True},
+            type="table",
+        )
+        # the model's own relation carries the lowercase alias from its config
+        model = SnowflakeAdapter.Relation.create(
+            database="TEST_DATABASE",
+            schema="TEST_SCHEMA",
+            identifier="fct_my_model",
+            quote_policy=self.config.quoting,
+            type="table",
+        )
+        return shown, model
+
+    def test_get_relation_after_cache_rename_to_unquoted_lowercase_identifier(self):
+        shown, model = self._cache_lookup_relations()
+        self.adapter.cache.add(shown)
+        with mock.patch.object(self.adapter, "execute_macro"):
+            self.adapter.rename_relation(shown, model)
+
+        relation = self.adapter.get_relation("TEST_DATABASE", "TEST_SCHEMA", "fct_my_model")
+        assert relation.identifier == "FCT_MY_MODEL"
+
+    def test_get_relation_after_cache_add_of_unquoted_lowercase_identifier(self):
+        _, model = self._cache_lookup_relations()
+        self.adapter.cache_added(model)
+
+        relation = self.adapter.get_relation("TEST_DATABASE", "TEST_SCHEMA", "fct_my_model")
+        assert relation.identifier == "FCT_MY_MODEL"
+
     @staticmethod
     def _show_objects_relation(identifier="my_table"):
         # SHOW OBJECTS in a catalog-linked database returns lowercase schema and table names

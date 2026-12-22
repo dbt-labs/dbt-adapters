@@ -1,0 +1,6 @@
+kind: Fixes
+body: Cache relations with unquoted names in uppercase, as Snowflake stores them, so `ref()` no longer raises an approximate match error after a lowercase alias is rebuilt
+time: 2026-12-22T12:00:00.000000+05:30
+custom:
+    Author: rav-hada
+    Issue: "1924"
