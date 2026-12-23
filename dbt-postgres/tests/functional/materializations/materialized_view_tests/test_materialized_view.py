@@ -1,6 +1,7 @@
 from typing import Optional, Tuple
 
 from dbt.adapters.base.relation import BaseRelation
+from dbt.adapters.contracts.relation import RelationType
 from dbt.tests.adapter.materialized_view.basic import MaterializedViewBasic
 from dbt.tests.adapter.materialized_view.changes import (
     MaterializedViewChanges,
@@ -9,7 +10,7 @@ from dbt.tests.adapter.materialized_view.changes import (
     MaterializedViewChangesFailMixin,
 )
 from dbt.tests.adapter.materialized_view.files import MY_TABLE, MY_VIEW
-from dbt.tests.util import get_model_file, set_model_file
+from dbt.tests.util import get_model_file, run_dbt, set_model_file
 import pytest
 
 from utils import query_indexes, query_relation_type
@@ -99,6 +100,19 @@ class TestPostgresMaterializedViewChangesApply(
     @pytest.mark.skip("dbt-postgres does not currently monitor replace changes.")
     def test_change_is_applied_via_replace(self, project, my_materialized_view):
         super().test_change_is_applied_via_replace(project, my_materialized_view)
+
+    def test_data_is_refreshed_via_alter(self, project, my_materialized_view):
+        my_seed = my_materialized_view.incorporate(
+            path={"identifier": "my_seed"}, type=RelationType.Table
+        )
+        project.run_sql(f"insert into {my_seed} (id, value) values (4, 400)")
+
+        self.change_config_via_alter(project, my_materialized_view)
+        run_dbt(["run", "--models", my_materialized_view.name])
+
+        self.check_state_alter_change_is_applied(project, my_materialized_view)
+        row_count = project.run_sql(f"select count(*) from {my_materialized_view}", fetch="one")
+        assert row_count[0] == 4
 
 
 class TestPostgresMaterializedViewChangesContinue(

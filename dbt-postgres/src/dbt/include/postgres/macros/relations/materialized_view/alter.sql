@@ -12,10 +12,11 @@
 
         {{ get_replace_sql(existing_relation, relation, sql) }}
 
-    -- otherwise apply individual changes as needed
+    -- otherwise apply individual changes as needed, then refresh the data
     {% else %}
 
-        {{ postgres__update_indexes_on_materialized_view(relation, configuration_changes.indexes) }}
+        {{ postgres__update_indexes_on_materialized_view(relation, configuration_changes.indexes) }};
+        {{ refresh_materialized_view(relation) }}
 
     {%- endif -%}
 
