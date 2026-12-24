@@ -73,8 +73,7 @@
   ) -%}
     -- create a new tmp_relation that has its s3 path set to the target location path
     -- except with a unique UUID
-    -- this allows for once the fully refreshed `tmp_relation` is completed, the `rename_relation()`
-    -- macro can be used to rename the tmp_relation to the target_relation
+    -- once the fully refreshed `tmp_relation` is completed, it is published as the target_relation
     {%- set tmp_relation = api.Relation.create(
             identifier=target_relation.identifier ~ '__dbt_tmp',
             schema=target_relation.schema,
@@ -86,7 +85,7 @@
 
     -- if the existing tmp_relation exists, drop it
     {%- if tmp_relation is not none -%}
-      {{ drop_relation(tmp_relation) }}
+      {%- do drop_tmp_relation(tmp_relation, target_relation) -%}
     {%- endif -%}
 
     -- create the full refresh version of the incremental iceberg table
@@ -97,21 +96,39 @@
       {% endcall %}
     {%- endif -%}
 
-    -- create a backup relation
-    {%- set relation_bkp = make_temp_relation(target_relation, '__bkp') -%}
+    -- S3 Tables manages its own storage, so it never takes the swap
+    {%- set old_table_type = none if adapter.is_s3_tables_database(target_relation.database) else adapter.get_glue_table_type(target_relation) -%}
+    {%- set old_location = adapter.get_glue_table_location(target_relation) if old_table_type and old_table_type.value == 'iceberg_table' else none -%}
+    {%- set tmp_location = adapter.get_glue_table_location(tmp_relation) if old_location else none -%}
 
-    -- if something failed in a prior run and previously created
-    -- backup migration still exists, drop it
-    {%- if relation_bkp is not none -%}
-      {{ drop_relation(relation_bkp) }}
+    {%- if old_location and tmp_location
+          and not (tmp_location.rstrip('/') ~ '/').startswith(old_location.rstrip('/') ~ '/') -%}
+      -- publish the new table by repointing the existing Glue entry in a single UpdateTable call,
+      -- so the target name never disappears for concurrent readers; then drop the tmp entry
+      -- (Glue only, its data is now the target's) and the data of the old table
+      {%- do adapter.swap_table(tmp_relation, target_relation) -%}
+      {%- do adapter.delete_from_glue_catalog(tmp_relation) -%}
+      {%- do adapter.delete_from_s3(old_location) -%}
+    {%- else -%}
+      -- the tmp table shares the old table's location (non-unique s3_data_naming or
+      -- external_location), or the old relation is not an iceberg table: publish by renaming
+
+      -- create a backup relation
+      {%- set relation_bkp = make_temp_relation(target_relation, '__bkp') -%}
+
+      -- if something failed in a prior run and previously created
+      -- backup migration still exists, drop it
+      {%- if relation_bkp is not none -%}
+        {{ drop_relation(relation_bkp) }}
+      {%- endif -%}
+
+      -- rename the current target_relation to a backup_relation
+      {%- do rename_relation(target_relation, relation_bkp) -%}
+      -- rename the new full refreshed tmp_relation to the target_relation
+      {%- do rename_relation(tmp_relation, target_relation) -%}
+      -- drop the backup_relation
+      {%- do drop_relation(relation_bkp) -%}
     {%- endif -%}
-
-    -- rename the current target_relation to a backup_relation
-    {%- do rename_relation(target_relation, relation_bkp) -%}
-    -- rename the new full refreshed tmp_relation to the target_relation
-    {%- do rename_relation(tmp_relation, target_relation) -%}
-    -- drop the backup_relation
-    {%- do drop_relation(relation_bkp) -%}
 
     {% set build_sql = "select '" ~ query_result ~ "'" -%}
 
@@ -129,7 +146,7 @@
   -- Insert Overwrite Strategy --
   {% elif strategy in ("insert_overwrite") %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_tmp_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
@@ -147,7 +164,7 @@
   -- Append Strategy --
   {% elif strategy == 'append' %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_tmp_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}
@@ -187,7 +204,7 @@
       {% endif %}
     {% endif %}
     {% if old_tmp_relation is not none %}
-      {% do drop_relation(old_tmp_relation) %}
+      {% do drop_tmp_relation(old_tmp_relation, target_relation) %}
     {% endif %}
     {% set query_result = safe_create_table_as(True, tmp_relation, compiled_code, model_language, force_batch) -%}
     {%- if model_language == 'python' -%}

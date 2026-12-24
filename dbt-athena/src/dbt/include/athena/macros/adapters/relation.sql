@@ -19,6 +19,17 @@
   {%- do adapter.delete_from_glue_catalog(relation) -%}
 {% endmacro %}
 
+{% macro drop_tmp_relation(tmp_relation, target_relation) -%}
+  {# A run that stopped between swap_table and the removal of the tmp entry leaves a tmp entry
+     that points at the target's data. Remove that entry from Glue only, or the target loses its data. #}
+  {%- set tmp_location = none if adapter.is_s3_tables_database(tmp_relation.database) else adapter.get_glue_table_location(tmp_relation) -%}
+  {%- if tmp_location and tmp_location == adapter.get_glue_table_location(target_relation) -%}
+    {%- do adapter.delete_from_glue_catalog(tmp_relation) -%}
+  {%- else -%}
+    {%- do drop_relation(tmp_relation) -%}
+  {%- endif -%}
+{% endmacro %}
+
 {% macro drop_relation_s3_tables(relation) -%}
   {# S3 Tables manages its own storage, so we must NOT clean up S3 directly.
      A SQL `DROP TABLE` can't target a federated sub-catalog either (Athena's

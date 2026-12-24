@@ -1,0 +1,6 @@
+kind: Fixes
+body: Full refresh of Iceberg incremental models repoints the existing Glue table in one UpdateTable call instead of two renames, so concurrent reads no longer fail with TABLE_NOT_FOUND
+time: 2026-12-24T17:00:00.000000+08:00
+custom:
+    Author: azwanzuharimi
+    Issue: "2215"
