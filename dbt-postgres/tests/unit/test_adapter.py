@@ -73,6 +73,7 @@ class TestPostgresAdapter(TestCase):
         connection.handle
         self.assertEqual(connection.state, "open")
         self.assertNotEqual(connection.handle, None)
+        connection.handle.commit.assert_not_called()
         psycopg2.connect.assert_called_once()
 
     def test_cancel_open_connections_empty(self):
@@ -212,6 +213,7 @@ class TestPostgresAdapter(TestCase):
         cursor = connection.handle.cursor()
 
         cursor.execute.assert_called_once_with("set role somerole")
+        connection.handle.commit.assert_called_once_with()
 
     @mock.patch("dbt.adapters.postgres.connections.psycopg2")
     def test_search_path(self, psycopg2):
