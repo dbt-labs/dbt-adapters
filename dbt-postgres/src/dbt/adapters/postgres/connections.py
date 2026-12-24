@@ -214,6 +214,7 @@ class PostgresConnectionManager(SQLConnectionManager):
 
             if credentials.role:
                 handle.cursor().execute("set role {}".format(credentials.role))
+                handle.commit()
 
             return handle
 
