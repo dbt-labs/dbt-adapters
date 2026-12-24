@@ -124,7 +124,7 @@
       {%- else -%}
         -- delete old tmp iceberg table if it exists
         {%- if old_tmp_relation is not none -%}
-          {%- do drop_relation(old_tmp_relation) -%}
+          {%- do drop_tmp_relation(old_tmp_relation, target_relation) -%}
         {%- endif -%}
 
         -- If we have this, it means that at least the first renaming occurred but there was an issue
