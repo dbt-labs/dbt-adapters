@@ -1,0 +1,6 @@
+kind: Fixes
+body: Keep the case of quoted index columns when updating indexes on materialized views
+time: 2026-12-25T00:00:00.000000Z
+custom:
+    Author: swifty5678
+    Issue: "1288"

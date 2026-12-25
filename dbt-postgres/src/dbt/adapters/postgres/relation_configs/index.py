@@ -38,6 +38,9 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
     - method: the index method to be used
     - column_names: the columns in the index
 
+    A column wrapped in double quotes is case sensitive, as in postgres. It is stored in
+    `column_names` without the quotes and listed in `quoted_columns` so it can be quoted again.
+
     Applicable defaults for non-configurable parameters:
     - concurrently: `False`
     - nulls_distinct: `True`
@@ -47,6 +50,7 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
     column_names: FrozenSet[str] = field(default_factory=frozenset, hash=True)
     unique: bool = field(default=False, hash=True)
     method: PostgresIndexMethod = field(default=PostgresIndexMethod.default(), hash=True)
+    quoted_columns: FrozenSet[str] = field(default_factory=frozenset, hash=False, compare=False)
 
     @property
     def validation_rules(self) -> Set[RelationConfigValidationRule]:
@@ -61,12 +65,21 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
 
     @classmethod
     def from_dict(cls, config_dict) -> "PostgresIndexConfig":
-        # TODO: include the QuotePolicy instead of defaulting to lower()
+        column_names = set()
+        quoted_columns = set()
+        for column in config_dict.get("column_names", set()):
+            if len(column) > 1 and column.startswith('"') and column.endswith('"'):
+                column = column[1:-1].replace('""', '"')
+                quoted_columns.add(column)
+            else:
+                # postgres folds unquoted identifiers to lower case
+                column = column.lower()
+            column_names.add(column)
+
         kwargs_dict = {
             "name": config_dict.get("name"),
-            "column_names": frozenset(
-                column.lower() for column in config_dict.get("column_names", set())
-            ),
+            "column_names": frozenset(column_names),
+            "quoted_columns": frozenset(quoted_columns),
             "unique": config_dict.get("unique"),
             "method": config_dict.get("method"),
         }
@@ -86,7 +99,11 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
     def parse_relation_results(cls, relation_results_entry: agate.Row) -> dict:
         config_dict = {
             "name": relation_results_entry.get("name"),
-            "column_names": set(relation_results_entry.get("column_names", "").split(",")),
+            # the database reports exact names, so quote them to preserve their case
+            "column_names": {
+                '"{}"'.format(column.replace('"', '""'))
+                for column in relation_results_entry.get("column_names", "").split(",")
+            },
             "unique": relation_results_entry.get("unique"),
             "method": relation_results_entry.get("method"),
         }
@@ -98,7 +115,14 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
         Returns: a dictionary that can be passed into `get_create_index_sql()`
         """
         node_config = {
-            "columns": list(self.column_names),
+            "columns": [
+                (
+                    '"{}"'.format(column.replace('"', '""'))
+                    if column in self.quoted_columns
+                    else column
+                )
+                for column in self.column_names
+            ],
             "unique": self.unique,
             "type": self.method.value,
         }
