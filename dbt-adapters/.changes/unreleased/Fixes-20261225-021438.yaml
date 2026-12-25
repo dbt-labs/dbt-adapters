@@ -1,0 +1,6 @@
+kind: Fixes
+body: Don't treat every row as hard-deleted when a snapshot runs with `--empty`
+time: 2026-12-25T02:14:38.000000-00:00
+custom:
+    Author: swifty5678
+    Issue: "1329"
