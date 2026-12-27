@@ -152,3 +152,36 @@ _SEEDS__BASIC = """id,name
 1,Alice
 2,Bob
 """
+
+_MODELS__TABLE_PARQUET_MODEL = """
+{{ config(materialized='table', file_format='parquet') }}
+select 1 as id, 'Joe' as name
+"""
+
+_MODELS__TABLE_PARQUET_PARTITIONED_MODEL = """
+{{ config(materialized='table', file_format='parquet', partition_by=['ds']) }}
+select 1 as id, 'Joe' as name, '2024-01-01' as ds
+"""
+
+_PROPERTIES__PARQUET_MODELS = """
+version: 2
+
+models:
+  - name: table_parquet_model
+    description: "Parquet table description"
+    columns:
+      - name: id
+        description: "id column description"
+      - name: name
+        description: "name column with 'single quotes'"
+
+  - name: table_parquet_partitioned_model
+    description: "Partitioned parquet table description"
+    columns:
+      - name: id
+        description: "id column description"
+      - name: name
+        description: "name column description"
+      - name: ds
+        description: "partition column description"
+"""
