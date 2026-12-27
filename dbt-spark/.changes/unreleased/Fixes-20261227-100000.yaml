@@ -1,0 +1,6 @@
+kind: Fixes
+body: Apply column descriptions to parquet tables with persist_docs, skipping partition columns which Spark cannot comment
+time: 2026-12-27T10:00:00.000000+01:00
+custom:
+    Author: rav-hada
+    Issue: "2023"

@@ -226,3 +226,51 @@ class TestSparkMacros(unittest.TestCase):
             re.sub(r"\s\s+", " ", statements[0]).strip(),
             "alter table my_table alter column <quoted a`b> type string;",
         )
+
+    def __run_alter_column_comment(self, column_names):
+        # the loaded template keeps its globals, so reuse one mock across subtests
+        run_query = self.default_context.setdefault("run_query", mock.Mock(return_value=""))
+        run_query.reset_mock()
+        self.default_context["log"] = mock.Mock(return_value="")
+        self.default_context["validation"] = mock.MagicMock()
+        template = self.__get_template("adapters.sql")
+
+        column_dict = {name: {"description": "docs", "quote": False} for name in column_names}
+        template.module.spark__alter_column_comment("my_table", column_dict)
+
+        return [re.sub(r"\s+", " ", c.args[0]).strip() for c in run_query.call_args_list]
+
+    def test_macros_alter_column_comment_parquet(self):
+        self.config["file_format"] = "parquet"
+
+        self.assertEqual(
+            self.__run_alter_column_comment(["id", "name"]),
+            [
+                "alter table my_table change column id comment 'docs';",
+                "alter table my_table change column name comment 'docs';",
+            ],
+        )
+
+    def test_macros_alter_column_comment_parquet_skips_partition_columns(self):
+        self.config["file_format"] = "parquet"
+
+        for partition_by in (["ds"], ["DS"], "ds", "`ds`"):
+            with self.subTest(partition_by=partition_by):
+                self.config["partition_by"] = partition_by
+
+                self.assertEqual(
+                    self.__run_alter_column_comment(["id", "Ds"]),
+                    ["alter table my_table change column id comment 'docs';"],
+                )
+
+    def test_macros_alter_column_comment_delta_keeps_partition_columns(self):
+        self.config["file_format"] = "delta"
+        self.config["partition_by"] = ["ds"]
+
+        self.assertEqual(
+            self.__run_alter_column_comment(["id", "ds"]),
+            [
+                "alter table my_table change column id comment 'docs';",
+                "alter table my_table change column ds comment 'docs';",
+            ],
+        )

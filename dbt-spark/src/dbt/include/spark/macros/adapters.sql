@@ -362,8 +362,19 @@
 {% endmacro %}
 
 {% macro spark__alter_column_comment(relation, column_dict) %}
-  {% if config.get('file_format', validator=validation.any[basestring]) in ['delta', 'hudi', 'iceberg'] %}
-    {% for column_name in column_dict %}
+  {% set file_format = config.get('file_format', validator=validation.any[basestring]) %}
+  {% if file_format in ['delta', 'hudi', 'iceberg', 'parquet'] %}
+    {#-- Spark rejects comments on partition columns of parquet tables --#}
+    {% set partition_columns = [] %}
+    {% if file_format == 'parquet' %}
+      {% set partition_by = config.get('partition_by', validator=validation.any[list, basestring]) or [] %}
+      {% set partition_by = [partition_by] if partition_by is string else partition_by %}
+      {% set partition_columns = partition_by | map('replace', '`', '') | map('lower') | list %}
+      {% if partition_columns %}
+        {{ log('Not commenting partition columns of ' ~ relation ~ ': ' ~ partition_columns | join(', ')) }}
+      {% endif %}
+    {% endif %}
+    {% for column_name in column_dict if column_name | lower not in partition_columns %}
       {% set comment = column_dict[column_name]['description'] %}
       {% set escaped_comment = comment | replace('\'', '\\\'') %}
       {% set comment_query %}

@@ -19,6 +19,9 @@ from fixtures import (
     _SEEDS__BASIC,
     _MODELS__VIEW_DELTA_MODEL,
     _VIEW_PROPERTIES_MODELS,
+    _MODELS__TABLE_PARQUET_MODEL,
+    _MODELS__TABLE_PARQUET_PARTITIONED_MODEL,
+    _PROPERTIES__PARQUET_MODELS,
 )
 
 
@@ -94,6 +97,57 @@ class TestPersistDocsDeltaTable:
                     assert result[2].startswith("id Column description")
                 if result[0] == "name":
                     assert result[2].startswith("Some stuff here and then a call to")
+
+
+@pytest.mark.skip_profile(
+    "databricks_sql_endpoint",
+    "databricks_cluster",
+    "databricks_http_cluster",
+    "spark_http_odbc",
+)
+class TestPersistDocsParquetTable:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "table_parquet_model.sql": _MODELS__TABLE_PARQUET_MODEL,
+            "table_parquet_partitioned_model.sql": _MODELS__TABLE_PARQUET_PARTITIONED_MODEL,
+            "schema.yml": _PROPERTIES__PARQUET_MODELS,
+        }
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {
+            "models": {
+                "test": {
+                    "+persist_docs": {
+                        "relation": True,
+                        "columns": True,
+                    },
+                }
+            },
+        }
+
+    def _column_comments(self, project, relation):
+        comments = {}
+        for row in _describe_extended(project, relation):
+            # columns end at a blank row or "# ..." header; partition columns repeat after it
+            if not row[0] or row[0].startswith("#"):
+                break
+            comments[row[0]] = row[2] or ""
+        return comments
+
+    def test_parquet_comments(self, project):
+        run_dbt(["run"])
+
+        assert self._column_comments(project, "table_parquet_model") == {
+            "id": "id column description",
+            "name": "name column with 'single quotes'",
+        }
+        assert self._column_comments(project, "table_parquet_partitioned_model") == {
+            "id": "id column description",
+            "name": "name column description",
+            "ds": "",
+        }
 
 
 @pytest.mark.skip_profile("apache_spark", "spark_session")
