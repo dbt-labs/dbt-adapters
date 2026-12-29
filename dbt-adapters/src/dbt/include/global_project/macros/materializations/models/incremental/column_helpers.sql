@@ -61,11 +61,12 @@
 {% macro default__get_merge_update_columns(merge_update_columns, merge_exclude_columns, dest_columns) %}
   {%- set default_cols = dest_columns | map(attribute="quoted") | list -%}
 
-  {%- if merge_update_columns and merge_exclude_columns -%}
+  {#-- an empty merge_update_columns means "update nothing", only none means "not configured" --#}
+  {%- if merge_update_columns is not none and merge_exclude_columns -%}
     {{ exceptions.raise_compiler_error(
         'Model cannot specify merge_update_columns and merge_exclude_columns. Please update model to use only one config'
     )}}
-  {%- elif merge_update_columns -%}
+  {%- elif merge_update_columns is not none -%}
     {%- set update_columns = merge_update_columns -%}
   {%- elif merge_exclude_columns -%}
     {%- set update_columns = [] -%}

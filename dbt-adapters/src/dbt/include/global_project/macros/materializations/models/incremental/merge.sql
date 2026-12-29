@@ -44,7 +44,7 @@
         using {{ source }} as DBT_INTERNAL_SOURCE
         on {{"(" ~ predicates | join(") and (") ~ ")"}}
 
-    {% if unique_key %}
+    {% if unique_key and update_columns %}
     when matched then update set
         {% for column_name in update_columns -%}
             {{ column_name }} = DBT_INTERNAL_SOURCE.{{ column_name }}

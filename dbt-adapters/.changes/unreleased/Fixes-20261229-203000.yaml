@@ -1,0 +1,6 @@
+kind: Fixes
+body: For the merge strategy, an empty merge_update_columns list now updates no columns of matched rows instead of all of them. Excluding every column with merge_exclude_columns no longer renders invalid SQL.
+time: 2026-12-29T20:30:00.000000Z
+custom:
+    Author: HetSuhagiya
+    Issue: "1918"
