@@ -31,6 +31,11 @@
         using {{ source }} as DBT_INTERNAL_SOURCE
         on {{"(" ~ predicates | join(") and (") ~ ")"}}
 
+    {#-- Redshift requires a "when matched" clause. The unique key is equal in matched rows, so updating it changes nothing. --#}
+    {% if unique_key and not update_columns %}
+        {% set update_columns = [unique_key] if unique_key is string else unique_key %}
+    {% endif %}
+
     {% if unique_key %}
     when matched then update set
         {% for column_name in update_columns -%}

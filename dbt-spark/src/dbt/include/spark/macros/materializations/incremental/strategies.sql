@@ -57,12 +57,15 @@
       using {{ source }} as DBT_INTERNAL_SOURCE
       on {{ predicates | join(' and ') }}
 
+      {#-- none updates every column, an empty list updates nothing --#}
+      {% if update_columns is none or update_columns %}
       when matched then update set
         {% if update_columns -%}{%- for column_name in update_columns %}
             {{ column_name }} = DBT_INTERNAL_SOURCE.{{ column_name }}
             {%- if not loop.last %}, {%- endif %}
         {%- endfor %}
         {%- else %} * {% endif %}
+      {% endif %}
 
       when not matched then insert *
 {% endmacro %}

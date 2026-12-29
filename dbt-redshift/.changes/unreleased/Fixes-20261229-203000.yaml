@@ -1,0 +1,6 @@
+kind: Fixes
+body: For the merge strategy, render valid SQL when merge_update_columns or merge_exclude_columns leave no columns to update.
+time: 2026-12-29T20:30:00.000000Z
+custom:
+    Author: HetSuhagiya
+    Issue: "1918"
