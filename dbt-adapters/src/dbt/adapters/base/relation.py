@@ -1,6 +1,7 @@
 from collections.abc import Hashable
 from dataclasses import dataclass, field
 from datetime import datetime
+import re
 from typing import (
     Any,
     Dict,
@@ -41,6 +42,10 @@ from dbt.adapters.utils import classproperty
 
 Self = TypeVar("Self", bound="BaseRelation")
 SerializableIterable = Union[Tuple, FrozenSet]
+
+# Matches an ASCII character that cannot be part of an unquoted identifier: anything other than
+# a letter, a digit, "_" or "$". Non-ASCII characters are never matched.
+_UNQUOTED_IDENTIFIER_BREAK = re.compile(r"[^A-Za-z0-9_$\x80-\U0010ffff]")
 
 
 @dataclass
@@ -272,9 +277,15 @@ class BaseRelation(FakeAPIObject, Hashable):
     def _render_subquery_alias(self, namespace: str) -> str:
         """Some databases require an alias for subqueries (postgres, mysql) for all others we want to avoid adding
         an alias as it has the potential to introduce issues with the query if the user also defines an alias.
+
+        The alias carries the table name, so it is quoted when that name would otherwise keep it from being
+        a single identifier (e.g. `my-table`).
         """
         if self.require_alias:
-            return f" _dbt_{namespace}_subq_{self.table}"
+            alias = f"_dbt_{namespace}_subq_{self.table}"
+            if _UNQUOTED_IDENTIFIER_BREAK.search(alias):
+                alias = self.quoted(alias)
+            return f" {alias}"
         return ""
 
     def _render_limited_alias(

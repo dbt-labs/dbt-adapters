@@ -177,6 +177,108 @@ def test_render_event_time_filtered_and_limited():
     assert str(my_relation) == expected_result
 
 
+# The subquery alias is built from the table name. It stays as it is while every character of
+# the name can be part of an unquoted identifier, and is quoted as soon as one cannot.
+SUBQUERY_ALIAS_CASES = [
+    ("sales$2024", "_dbt_{namespace}_subq_sales$2024"),
+    ("café", "_dbt_{namespace}_subq_café"),
+    ("my-table", '"_dbt_{namespace}_subq_my-table"'),
+    ("My Table", '"_dbt_{namespace}_subq_My Table"'),
+    ("a.b", '"_dbt_{namespace}_subq_a.b"'),
+    ("a(b)", '"_dbt_{namespace}_subq_a(b)"'),
+    ("café-menu", '"_dbt_{namespace}_subq_café-menu"'),
+    ('a"b', '"_dbt_{namespace}_subq_a""b"'),
+]
+
+
+@pytest.mark.parametrize("identifier,expected_alias", SUBQUERY_ALIAS_CASES)
+def test_render_limited_alias(identifier, expected_alias):
+    my_relation = BaseRelation.create(
+        database="test_database",
+        schema="test_schema",
+        identifier=identifier,
+        limit=0,
+        require_alias=True,
+    )
+    expected_alias = expected_alias.format(namespace="limit")
+    expected_result = (
+        f"(select * from {my_relation.render()} where false limit 0) {expected_alias}"
+    )
+
+    assert my_relation.render_limited() == expected_result
+    assert str(my_relation) == expected_result
+
+
+@pytest.mark.parametrize("identifier,expected_alias", SUBQUERY_ALIAS_CASES)
+def test_render_event_time_filtered_alias(identifier, expected_alias):
+    my_relation = BaseRelation.create(
+        database="test_database",
+        schema="test_schema",
+        identifier=identifier,
+        event_time_filter=EventTimeFilter(
+            field_name="column", start=datetime(year=2020, month=1, day=1)
+        ),
+        require_alias=True,
+    )
+    expected_alias = expected_alias.format(namespace="et_filter")
+    expected_result = f"""(select * from {my_relation.render()} where column >= '2020-01-01 00:00:00') {expected_alias}"""
+
+    assert my_relation.render_event_time_filtered() == expected_result
+    assert str(my_relation) == expected_result
+
+
+@pytest.mark.parametrize(
+    "quote_character,expected_result",
+    [
+        (
+            "`",
+            "(select * from `test_database`.`test_schema`.`my-table` where false limit 0) `_dbt_limit_subq_my-table`",
+        ),
+        (
+            "",
+            "(select * from test_database.test_schema.my-table where false limit 0) _dbt_limit_subq_my-table",
+        ),
+    ],
+)
+def test_render_limited_alias_uses_relation_quote_character(quote_character, expected_result):
+    my_relation = BaseRelation.create(
+        database="test_database",
+        schema="test_schema",
+        identifier="my-table",
+        quote_character=quote_character,
+        limit=0,
+        require_alias=True,
+    )
+    assert my_relation.render_limited() == expected_result
+
+
+def test_render_limited_without_alias_for_identifier_that_needs_quoting():
+    my_relation = BaseRelation.create(
+        database="test_database",
+        schema="test_schema",
+        identifier="my-table",
+        limit=0,
+        require_alias=False,
+    )
+    expected_result = (
+        '(select * from "test_database"."test_schema"."my-table" where false limit 0)'
+    )
+    assert my_relation.render_limited() == expected_result
+
+
+def test_render_limited_alias_without_identifier():
+    my_relation = BaseRelation.create(
+        database="test_database",
+        schema="test_schema",
+        limit=0,
+        require_alias=True,
+    )
+    expected_result = (
+        '(select * from "test_database"."test_schema" where false limit 0) _dbt_limit_subq_None'
+    )
+    assert my_relation.render_limited() == expected_result
+
+
 def test_create_ephemeral_from_uses_identifier():
     @dataclass
     class Node:

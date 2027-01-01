@@ -1,0 +1,6 @@
+kind: Fixes
+body: Quote the alias added to a limited or event-time filtered relation (`--empty`, microbatch, sample mode) when the table name has a character that needs quoting, so a name like `my-table` no longer causes a syntax error on adapters that require the alias.
+time: 2027-01-01T19:12:30.844423+01:00
+custom:
+    Author: luc-pimentel
+    Issue: "776"
