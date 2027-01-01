@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Set, FrozenSet
+from typing import Set, Tuple
 
 import agate
 from dbt_common.dataclass_schema import StrEnum
@@ -36,7 +36,7 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
     - name: the name of the index in the database, this isn't predictable since we apply a timestamp
     - unique: checks for duplicate values when the index is created and on data updates
     - method: the index method to be used
-    - column_names: the columns in the index
+    - column_names: the columns in the index, in index order
 
     Applicable defaults for non-configurable parameters:
     - concurrently: `False`
@@ -44,7 +44,7 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
     """
 
     name: str = field(default="", hash=False, compare=False)
-    column_names: FrozenSet[str] = field(default_factory=frozenset, hash=True)
+    column_names: Tuple[str, ...] = field(default_factory=tuple, hash=True)
     unique: bool = field(default=False, hash=True)
     method: PostgresIndexMethod = field(default=PostgresIndexMethod.default(), hash=True)
 
@@ -64,8 +64,9 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
         # TODO: include the QuotePolicy instead of defaulting to lower()
         kwargs_dict = {
             "name": config_dict.get("name"),
-            "column_names": frozenset(
-                column.lower() for column in config_dict.get("column_names", set())
+            # remove duplicates but keep the order, it matters for multi-column indexes
+            "column_names": tuple(
+                dict.fromkeys(column.lower() for column in config_dict.get("column_names", ()))
             ),
             "unique": config_dict.get("unique"),
             "method": config_dict.get("method"),
@@ -76,7 +77,7 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
     @classmethod
     def parse_model_node(cls, model_node_entry: dict) -> dict:
         config_dict = {
-            "column_names": set(model_node_entry.get("columns", set())),
+            "column_names": list(model_node_entry.get("columns", [])),
             "unique": model_node_entry.get("unique"),
             "method": model_node_entry.get("type"),
         }
@@ -86,7 +87,7 @@ class PostgresIndexConfig(RelationConfigBase, RelationConfigValidationMixin):
     def parse_relation_results(cls, relation_results_entry: agate.Row) -> dict:
         config_dict = {
             "name": relation_results_entry.get("name"),
-            "column_names": set(relation_results_entry.get("column_names", "").split(",")),
+            "column_names": relation_results_entry.get("column_names", "").split(","),
             "unique": relation_results_entry.get("unique"),
             "method": relation_results_entry.get("method"),
         }
@@ -156,7 +157,7 @@ class PostgresIndexConfigChange(RelationConfigChange, RelationConfigValidationMi
             RelationConfigValidationRule(
                 validation_check=not (
                     self.action == RelationConfigChangeAction.create
-                    and self.context.column_names == set()
+                    and not self.context.column_names
                 ),
                 validation_error=DbtRuntimeError(
                     "Invalid operations, attempting to create an index with no columns."

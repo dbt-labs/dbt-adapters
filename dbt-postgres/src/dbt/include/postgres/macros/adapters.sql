@@ -242,7 +242,10 @@
         i.relname                                   as name,
         m.amname                                    as method,
         ix.indisunique                              as "unique",
-        array_to_string(array_agg(a.attname), ',')  as column_names
+        array_to_string(
+            array_agg(a.attname order by array_position(ix.indkey::int2[], a.attnum)),
+            ','
+        )                                           as column_names
     from pg_index ix
     join pg_class i
         on i.oid = ix.indexrelid
