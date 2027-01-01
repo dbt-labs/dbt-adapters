@@ -10,10 +10,10 @@
         {{ string_text }},
         {{ delimiter_text }}
         )[safe_offset(
-          length({{ string_text }})
-          - length(
-              replace({{ string_text }},  {{ delimiter_text }}, '')
-          ) + 1 + {{ part_number }}
+          array_length(split(
+            {{ string_text }},
+            {{ delimiter_text }}
+          )) + {{ part_number }}
         )]
   {% endif %}
 
