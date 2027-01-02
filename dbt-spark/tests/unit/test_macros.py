@@ -226,3 +226,12 @@ class TestSparkMacros(unittest.TestCase):
             re.sub(r"\s\s+", " ", statements[0]).strip(),
             "alter table my_table alter column <quoted a`b> type string;",
         )
+
+    def test_macros_split_part_negative_counts_parts_not_characters(self):
+        template = self.__get_template("utils/split_part.sql")
+
+        sql = template.module.spark__split_part("parts", "'--'", -1)
+        sql = re.sub(r"\s+", "", sql)
+
+        split = sql[: sql.index(")[(") + 1]
+        self.assertEqual(sql, f"{split}[(size({split})+-1)]")

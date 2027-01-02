@@ -17,10 +17,12 @@
     split_part(
         {{ string_text }},
         {{ delimiter_text }},
-          length({{ string_text }})
-          - length(
-              replace({{ string_text }},  {{ delimiter_text }}, '')
-          ) + 2 + {{ part_number }}
+          (
+            length({{ string_text }})
+            - length(
+                replace({{ string_text }},  {{ delimiter_text }}, '')
+            )
+          ) / greatest(length({{ delimiter_text }}), 1) + 2 + {{ part_number }}
         )
 
 {% endmacro %}

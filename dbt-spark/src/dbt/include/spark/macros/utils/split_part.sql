@@ -28,10 +28,10 @@
             {{ string_text }},
             {{ delimiter_expr }}
             )[(
-                length({{ string_text }})
-                - length(
-                    replace({{ string_text }},  {{ delimiter_text }}, '')
-                ) + 1 + {{ part_number }}
+                size(split(
+                    {{ string_text }},
+                    {{ delimiter_expr }}
+                )) + {{ part_number }}
             )]
 
         {% endset %}

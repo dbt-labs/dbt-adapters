@@ -36,6 +36,7 @@ from tests.functional.adapter.utils.fixture_listagg import models__test_listagg_
 seeds__data_split_part_csv = """parts,split_on,result_1,result_2,result_3,result_4
 a|b|c,|,a,b,c,c
 1|2|3,|,1,2,3,3
+a--b--c,--,a,b,c,c
 EMPTY|EMPTY|EMPTY,|,EMPTY,EMPTY,EMPTY,EMPTY
 """
 
