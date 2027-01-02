@@ -1,0 +1,6 @@
+kind: Fixes
+body: Persist column comments for unquoted mixed-case column names in dbt-postgres
+time: 2027-01-01T23:15:00.000000-06:00
+custom:
+    Author: adiranjan25
+    Issue: "2314"
