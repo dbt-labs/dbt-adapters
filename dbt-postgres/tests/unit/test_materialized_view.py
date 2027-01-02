@@ -1,4 +1,5 @@
 from copy import deepcopy
+from types import SimpleNamespace
 
 from dbt.adapters.contracts.relation import RelationType
 from dbt.adapters.relation_configs.config_change import RelationConfigChangeAction
@@ -58,3 +59,53 @@ def test_index_config_changes():
     assert index_changes[1].action == RelationConfigChangeAction.drop
     assert index_changes[2].action == RelationConfigChangeAction.create
     assert index_changes[3].action == RelationConfigChangeAction.create
+
+
+def _index_changes(configured_columns, existing_columns):
+    """Compare a configured index with the index reported by `postgres__get_show_indexes_sql`"""
+    relation = PostgresRelation.create(
+        database="my_database",
+        schema="my_schema",
+        identifier="my_materialized_view",
+        type=RelationType.MaterializedView,
+    )
+    existing_index = {
+        "name": "my_index",
+        "column_names": ",".join(existing_columns),
+        "unique": False,
+        "method": "btree",
+    }
+    changes = relation.get_materialized_view_config_change_collection(
+        {"indexes": SimpleNamespace(rows=[existing_index])},
+        SimpleNamespace(
+            identifier="my_materialized_view",
+            compiled_code="select 1",
+            config={"indexes": [{"columns": configured_columns}]},
+        ),
+    )
+    return changes.indexes if changes else []
+
+
+def test_index_column_order_is_preserved():
+    columns = [f"column_{i}" for i in reversed(range(10))]
+    index = PostgresIndexConfig.from_dict(
+        PostgresIndexConfig.parse_model_node({"columns": columns})
+    )
+    assert index.as_node_config["columns"] == columns
+
+
+def test_index_column_order_change_is_detected():
+    changes = _index_changes(["column_2", "column_1"], ["column_1", "column_2"])
+    assert [change.action for change in changes] == [
+        RelationConfigChangeAction.drop,
+        RelationConfigChangeAction.create,
+    ]
+
+
+def test_index_with_same_column_order_is_unchanged():
+    columns = ["column_3", "column_1", "column_2"]
+    assert _index_changes(columns, existing_columns=columns) == []
+
+
+def test_index_duplicate_columns_are_ignored():
+    assert _index_changes(["column_1", "COLUMN_1"], existing_columns=["column_1"]) == []

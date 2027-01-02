@@ -9,7 +9,7 @@ from dbt.tests.adapter.materialized_view.changes import (
     MaterializedViewChangesFailMixin,
 )
 from dbt.tests.adapter.materialized_view.files import MY_TABLE, MY_VIEW
-from dbt.tests.util import get_model_file, set_model_file
+from dbt.tests.util import get_model_file, run_dbt, set_model_file, write_file
 import pytest
 
 from utils import query_indexes, query_relation_type
@@ -115,3 +115,38 @@ class TestPostgresMaterializedViewChangesFail(
     @pytest.mark.skip("dbt-postgres does not currently monitor replace changes.")
     def test_change_is_not_applied_via_replace(self, project, my_materialized_view):
         super().test_change_is_not_applied_via_replace(project, my_materialized_view)
+
+
+class TestPostgresMaterializedViewIndexColumnOrder:
+    @pytest.fixture(scope="class")
+    def seeds(self):
+        return {"my_seed.csv": "id,value\n1,100\n2,200\n"}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"my_materialized_view.sql": MY_MATERIALIZED_VIEW}
+
+    @staticmethod
+    def get_index(project):
+        sql = f"""
+            select indexname, indexdef from pg_indexes
+            where schemaname = '{project.test_schema}' and tablename = 'my_materialized_view'
+        """
+        indexes = project.run_sql(sql, fetch="all")
+        assert len(indexes) == 1
+        return indexes[0]
+
+    def test_index_column_order(self, project):
+        run_dbt(["seed"])
+        run_dbt(["run"])
+
+        for columns in (["value", "id"], ["id", "value"]):
+            model = MY_MATERIALIZED_VIEW.replace("['id']", str(columns))
+            write_file(model, project.project_root, "models", "my_materialized_view.sql")
+            run_dbt(["run"])
+            name, definition = self.get_index(project)
+            assert definition.endswith(f"({', '.join(columns)})")
+
+            # the index is left alone when nothing changed
+            run_dbt(["run"])
+            assert self.get_index(project) == (name, definition)
